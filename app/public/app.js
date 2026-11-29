@@ -1987,7 +1987,7 @@ function showSettingsSection(section) {
       $('#set-stream-audio').checked = store.get('stream-audio', '1') === '1';
     },
     clips: () => renderClipSettings(),
-    desktop: () => renderClipSettings(),
+    desktop: () => { renderClipSettings(); renderQuickSettings(); },
     channel: () => openManage(),
   })[section]();
 }
@@ -2311,6 +2311,9 @@ async function setupDesktop() {
   // Atalhos globais (padrão Ctrl+F9/F10/F11): clipa sem abrir o diálogo, porque você está no jogo
   await desktop.event.listen('clip-hotkey', ({ payload }) => hotkeyClip(Number(payload)));
   await applyClipHotkeys();
+  // Transmissão rápida: atalho global ou menu do ícone na bandeja
+  await desktop.event.listen('stream-hotkey', () => quickStream());
+  await applyStreamHotkey();
 }
 
 // ---------------- botões de clipe configuráveis ----------------
@@ -2448,8 +2451,10 @@ function renderClipSettings() {
 async function startCapture(index) {
   capturing = index;
   renderClipSettings();
+  renderQuickSettings();
   // Enquanto escolhe, solta os atalhos (senão apertar Ctrl+F9 já clipa)
   await desktop.core.invoke('set_clip_hotkeys', { hotkeys: [] }).catch(() => {});
+  await desktop.core.invoke('set_stream_hotkey', { shortcut: '' }).catch(() => {});
 }
 
 document.addEventListener('keydown', (e) => {
@@ -2457,27 +2462,33 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   const slots = clipSlots();
+  const quick = quickPreset();
   if (e.key === 'Escape') {
     capturing = null;
+    applyStreamHotkey();
     return applyClipHotkeys();
   }
-  if (e.key === 'Backspace' || e.key === 'Delete') {
-    slots[capturing].key = '';
-  } else {
-    const shortcut = shortcutFromEvent(e);
+  let shortcut = '';
+  if (e.key !== 'Backspace' && e.key !== 'Delete') {
+    shortcut = shortcutFromEvent(e);
     if (!shortcut) return; // só modificador ainda
-    // Mesmo atalho em outro botão: tira de lá
+    // Mesmo atalho em outro botão (ou na transmissão rápida): tira de lá
     for (const s of slots) if (s.key === shortcut) s.key = '';
-    slots[capturing].key = shortcut;
+    if (quick.key === shortcut) quick.key = '';
   }
+  if (capturing === 'quick') quick.key = shortcut;
+  else slots[capturing].key = shortcut;
   capturing = null;
+  saveQuickPreset(quick);
   saveClipSlots(slots);
+  applyStreamHotkey();
 }, true);
 
 $('#dlg-settings').addEventListener('close', () => {
   if (capturing !== null) {
     capturing = null;
     applyClipHotkeys();
+    applyStreamHotkey();
   }
 });
 // Esc durante a captura do atalho não fecha o painel
@@ -2524,6 +2535,149 @@ async function hotkeyClip(seconds) {
     toast(err.message, true);
   } finally {
     hotkeyBusy = false;
+  }
+}
+
+// ---------------- transmissão rápida (app desktop) ----------------
+// Pré-configuração salva neste aparelho. O atalho global ou o menu do ícone na bandeja
+// (ao lado do relógio) inicia a live com ela, mesmo com o app minimizado; de novo, encerra.
+
+const QUICK_DEFAULT = {
+  key: 'Ctrl+F8', source: 'm:0', quality: '1080p60', content: 'motion',
+  codec: '', audioMode: 'system', audio: true, stretch: false,
+};
+let quickSupported = true; // app antigo não tem o comando
+let quickError = ''; // motivo do atalho não ter registrado
+let quickBusy = false;
+
+function quickPreset() {
+  try {
+    const saved = JSON.parse(store.get('quick-stream', 'null'));
+    if (saved && typeof saved === 'object') return { ...QUICK_DEFAULT, ...saved };
+  } catch { /* volta pro padrão */ }
+  return { ...QUICK_DEFAULT };
+}
+
+function saveQuickPreset(preset) {
+  store.set('quick-stream', JSON.stringify(preset));
+}
+
+async function applyStreamHotkey() {
+  if (!desktop) return;
+  try {
+    const result = await desktop.core.invoke('set_stream_hotkey', { shortcut: quickPreset().key || '' });
+    quickError = result && !result.ok ? result.error || 'não funcionou' : '';
+  } catch (err) {
+    console.warn('[transmissão rápida]', err);
+    quickSupported = false;
+  }
+  renderQuickSettings();
+}
+
+/** Copia as opções de um seletor do diálogo Transmitir (que já conhece o app e a placa de vídeo). */
+function copyOptions(target, source, value) {
+  target.replaceChildren(...[...source.options].map((o) => new Option(o.textContent, o.value)));
+  target.value = value;
+  if (!target.value) target.value = source.value;
+}
+
+function renderQuickSettings() {
+  const ready = !!desktop && quickSupported;
+  $('#quick-hint').textContent = !desktop
+    ? 'Funciona no app Faz o L para Windows: um atalho inicia a live com as opções salvas, mesmo com o app minimizado. Abra este site pelo app para configurar.'
+    : !quickSupported
+      ? 'Atualize o app para usar a transmissão rápida.'
+      : 'Inicia a live com estas opções pelo atalho ou pelo ícone do Faz o L ao lado do relógio, mesmo com o app minimizado. Usar de novo encerra a live. É preciso estar na sala de um canal.';
+  $('#quick-fields').hidden = !ready;
+  if (!ready) return;
+  const preset = quickPreset();
+
+  const key = $('#quick-key');
+  key.classList.toggle('waiting', capturing === 'quick');
+  key.classList.toggle('error', !!(preset.key && quickError));
+  key.textContent = capturing === 'quick' ? 'Aperte as teclas…' : preset.key ? keyLabel(preset.key) : 'Sem atalho';
+  key.title = quickError ? `Não funcionou: ${quickError}` : 'Clique e aperte o atalho (Backspace remove)';
+  $('#quick-key-error').hidden = !quickError;
+  $('#quick-key-error').textContent = quickError;
+
+  // Fonte: mesmas opções do diálogo, guardadas pela chave (monitor ou nome do processo do jogo)
+  const select = $('#quick-source');
+  select.replaceChildren(...[...$('#opt-monitor').children].map((group) => {
+    const g = document.createElement('optgroup');
+    g.label = group.label;
+    g.append(...[...group.children].map((o) => new Option(o.textContent, o.dataset.key)));
+    return g;
+  }));
+  if (![...select.options].some((o) => o.value === preset.source)) {
+    const name = preset.source.replace(/^[pm]:/, '');
+    select.append(new Option(preset.source.startsWith('p:') ? `🎮 ${name} (fechado agora)` : `🖥 Monitor ${Number(name) + 1}`, preset.source));
+  }
+  select.value = preset.source;
+
+  copyOptions($('#quick-quality'), $('#opt-quality'), preset.quality);
+  copyOptions($('#quick-content'), $('#opt-content'), preset.content);
+  copyOptions($('#quick-codec'), $('#opt-codec'), preset.codec);
+  copyOptions($('#quick-audio-mode'), $('#opt-audio-mode'), preset.audioMode);
+  $('#quick-audio').checked = !!preset.audio;
+  $('#quick-stretch').checked = !!preset.stretch;
+}
+
+for (const [id, field, read] of [
+  ['#quick-source', 'source'],
+  ['#quick-quality', 'quality'],
+  ['#quick-content', 'content'],
+  ['#quick-codec', 'codec'],
+  ['#quick-audio-mode', 'audioMode'],
+  ['#quick-audio', 'audio', (el) => el.checked],
+  ['#quick-stretch', 'stretch', (el) => el.checked],
+]) {
+  $(id).addEventListener('change', (e) => {
+    const preset = quickPreset();
+    preset[field] = read ? read(e.target) : e.target.value;
+    saveQuickPreset(preset);
+    toast('Transmissão rápida salva.');
+  });
+}
+$('#quick-key').addEventListener('click', () => startCapture('quick'));
+
+/** Atalho/bandeja: inicia com a pré-configuração ou encerra a live atual. */
+async function quickStream() {
+  if (!desktop || quickBusy || state.busy) return;
+  const showWindow = () => desktop.core.invoke('show_main_window').catch(() => {});
+  if (state.local) return stopStream(); // já no ar: o atalho encerra
+  if (!state.room) {
+    showWindow();
+    return toast('Transmissão rápida: entre na sala de um canal primeiro.', true);
+  }
+  quickBusy = true;
+  try {
+    const preset = quickPreset();
+    let source;
+    if (preset.source.startsWith('p:')) {
+      const name = preset.source.slice(2);
+      const windows = await desktop.core.invoke('list_windows').catch(() => []);
+      const found = windows.find((w) => (w.process || w.title).toLowerCase() === name);
+      if (!found) {
+        showWindow();
+        return toast(`Transmissão rápida: "${name}" não está aberto. Abra o jogo ou troque a fonte nas configurações.`, true);
+      }
+      source = { monitor: 0, window: found.id };
+    } else {
+      source = { monitor: Number(preset.source.replace(/^m:/, '')) || 0, window: null };
+    }
+    const codecs = [...$('#opt-codec').options].map((o) => o.value);
+    const ok = await startNativeStream({
+      source,
+      quality: preset.quality,
+      content: preset.content,
+      stretch: !!preset.stretch,
+      audioMode: preset.audioMode,
+      codec: codecs.includes(preset.codec) ? preset.codec : $('#opt-codec').value,
+      audio: !!preset.audio,
+    });
+    if (!ok) showWindow();
+  } finally {
+    quickBusy = false;
   }
 }
 
@@ -2592,9 +2746,23 @@ function selectedSource() {
   return { monitor: Number(value.replace(/^m:/, '')) || 0, window: null };
 }
 
-async function startNativeStream() {
-  const q = DESKTOP_QUALITY[$('#opt-quality').value] || DESKTOP_QUALITY['1080p60'];
-  const source = selectedSource();
+/** Opções escolhidas no diálogo Transmitir. */
+function dialogStreamOptions() {
+  return {
+    source: selectedSource(),
+    quality: $('#opt-quality').value,
+    content: $('#opt-content').value,
+    stretch: $('#opt-stretch').checked,
+    audioMode: $('#opt-audio-mode').value,
+    codec: $('#opt-codec').value,
+    audio: $('#opt-audio').checked,
+  };
+}
+
+/** Inicia a live pelo app. Devolve true se entrou no ar. */
+async function startNativeStream(opts = dialogStreamOptions()) {
+  const q = DESKTOP_QUALITY[opts.quality] || DESKTOP_QUALITY['1080p60'];
+  const source = opts.source;
   state.busy = true;
   renderPresence();
   try {
@@ -2605,21 +2773,24 @@ async function startNativeStream() {
         token,
         monitor: source.monitor,
         window: source.window,
-        stretch: $('#opt-stretch').checked,
-        audio_mode: source.window ? $('#opt-audio-mode').value : 'system',
+        stretch: opts.stretch,
+        audio_mode: source.window ? opts.audioMode : 'system',
         width: q.width,
         height: q.height,
         fps: q.fps,
         bitrate: q.bitrate,
-        codec: $('#opt-codec').value,
-        audio: $('#opt-audio').checked,
+        codec: opts.codec,
+        audio: opts.audio,
+        content: opts.content,
       },
     });
     state.local = { native: true };
     $('#dlg-broadcast').close();
+    return true;
   } catch (err) {
     await api(ch('/desktop/stop'), { method: 'POST' }).catch(() => {});
     toast(typeof err === 'string' ? err : err.message || 'Não foi possível transmitir.', true);
+    return false;
   } finally {
     state.busy = false;
     renderPresence();

@@ -460,6 +460,27 @@
           <section class="stack" data-section="desktop">
             <div><h3>Atalhos globais de clipe</h3><p class="small" id="hotkeys-hint"></p></div>
             <ul id="hotkey-slots" class="setting-rows"></ul>
+            <div><h3>Transmissão rápida</h3><p class="small" id="quick-hint"></p></div>
+            <div id="quick-fields" class="stack" hidden>
+              <ul class="setting-rows">
+                <li>
+                  <span>Atalho</span>
+                  <div class="button-row">
+                    <span class="clip-key-error" id="quick-key-error" hidden></span>
+                    <button type="button" class="clip-key" id="quick-key">Sem atalho</button>
+                  </div>
+                </li>
+              </ul>
+              <label class="field">O que transmitir <select id="quick-source"></select></label>
+              <div class="form-grid">
+                <label class="field">Qualidade <select id="quick-quality"></select></label>
+                <label class="field">Tipo de conteúdo <select id="quick-content"></select></label>
+                <label class="field">Codec <select id="quick-codec"></select></label>
+                <label class="field">Som <select id="quick-audio-mode"></select></label>
+              </div>
+              <label class="checkline"><input type="checkbox" id="quick-audio" /> Incluir áudio</label>
+              <label class="checkline"><input type="checkbox" id="quick-stretch" /> Esticar 4:3 pra 16:9 (CS esticado)</label>
+            </div>
             <div class="setting-row">
               <span id="build" class="small"></span>
               <button type="button" id="btn-update" class="button" hidden>Procurar atualização</button>
