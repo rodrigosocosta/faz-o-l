@@ -205,6 +205,20 @@ input[type=range] { accent-color: var(--accent); }
 .player-controls .icon { width: 17px; height: 17px; }
 .player-controls .ctl-theater[aria-pressed="true"], .player-controls .ctl-pip.active { color: var(--accent); background: var(--elev); }
 .volume { width: 64px; margin: 0 4px; }
+/* mixer de áudio de quem transmite (app desktop) */
+#dlg-mixer { width: min(560px, calc(100vw - 32px)); }
+.mixer-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.mixer-row { display: grid; grid-template-columns: minmax(0, 1fr) 34px 110px 48px; grid-template-areas: "name mute range value" "meter meter meter meter"; align-items: center; gap: 4px 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.mixer-master { grid-template-columns: minmax(0, 1fr) 110px 48px; grid-template-areas: "name range value" "meter meter meter"; background: var(--elev); }
+.mixer-name { grid-area: name; font-weight: 650; font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mixer-name small { color: var(--muted); font-weight: 500; margin-left: 6px; }
+.mixer-row .icon-btn { grid-area: mute; min-width: 34px; min-height: 34px; padding: 6px; }
+.mixer-row .icon-btn[aria-pressed="true"] { color: var(--coral); }
+.mixer-row input[type="range"] { grid-area: range; width: 100%; }
+.mixer-value { grid-area: value; text-align: right; font-size: .8rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--muted); }
+.mixer-meter { grid-area: meter; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.mixer-meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #5fbf7a 0 70%, #e2c24b 70% 88%, #e2685b 88%); background-size: var(--meter-full, 400px) 100%; transition: width .08s linear; }
+.mixer-row.muted .mixer-meter i { opacity: .35; }
 /* volume: canto inferior esquerdo do vídeo, aparece ao passar o mouse */
 .screen-volume { position: absolute; left: 10px; bottom: 10px; z-index: 2; display: flex; align-items: center; padding: 2px; border-radius: 999px; background: #10110fd9; border: 1px solid #5a5b54; color: #eff3f9; opacity: 0; transition: opacity .15s ease; }
 .screen:hover .screen-volume, .screen-volume:focus-within { opacity: 1; }

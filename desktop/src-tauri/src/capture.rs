@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::hwenc::Nv12Frame;
 use std::time::{Duration, Instant};
@@ -121,10 +121,109 @@ pub struct Flags {
     pub stretch: bool,
 }
 
+/// Sem quadro novo há esse tempo, repete o último (janela minimizada ou coberta).
+const IDLE_BEFORE_REPEAT: Duration = Duration::from_millis(300);
+/// Ritmo das repetições (10 fps: imagem parada não precisa de mais)
+const REPEAT_EVERY: Duration = Duration::from_millis(100);
+
+/// Último quadro enviado, guardado pra repetir. Quando a janela escolhida é minimizada
+/// ou fica atrás de outra (ex.: navegador e o jogo abre por cima), o Windows para de
+/// mandar quadros e a live parava pra quem assiste. Repetindo o último, ela continua
+/// no ar com a última imagem até a janela voltar a atualizar.
+enum Stored {
+    I420 { width: u32, height: u32, y: Vec<u8>, u: Vec<u8>, v: Vec<u8> },
+    Nv12(Vec<u8>),
+}
+
+struct Keepalive {
+    last: Mutex<Option<Stored>>,
+    /// Último quadro de verdade enviado
+    sent_at: Mutex<Instant>,
+    /// Última cópia guardada (copia no máximo a cada REPEAT_EVERY, pra economizar)
+    copied_at: Mutex<Option<Instant>>,
+}
+
+impl Keepalive {
+    fn mark_sent(&self) {
+        if let Ok(mut t) = self.sent_at.lock() {
+            *t = Instant::now();
+        }
+    }
+
+    fn wants_copy(&self) -> bool {
+        self.copied_at.lock().map(|t| t.map_or(true, |t| t.elapsed() >= REPEAT_EVERY)).unwrap_or(false)
+    }
+
+    fn store(&self, frame: Stored) {
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some(frame);
+        }
+        if let Ok(mut t) = self.copied_at.lock() {
+            *t = Some(Instant::now());
+        }
+    }
+}
+
+/// Destino das repetições (cópia do destino dos quadros).
+enum Resend {
+    Raw(NativeVideoSource),
+    Hardware(SyncSender<Nv12Frame>),
+}
+
+fn spawn_keepalive(keep: Arc<Keepalive>, resend: Resend, stop: Arc<AtomicBool>, started: Instant) {
+    let spawned = std::thread::Builder::new().name("fazol-captura-repete".into()).spawn(move || {
+        let mut repeating = false;
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(REPEAT_EVERY);
+            let idle = keep.sent_at.lock().map(|t| t.elapsed()).unwrap_or_default();
+            if idle < IDLE_BEFORE_REPEAT {
+                if repeating {
+                    repeating = false;
+                    log::info!("captura: quadros voltaram");
+                }
+                continue;
+            }
+            let Ok(guard) = keep.last.lock() else { continue };
+            let Some(stored) = guard.as_ref() else { continue };
+            if !repeating {
+                repeating = true;
+                log::info!("captura: sem quadros novos (janela minimizada/coberta?); repetindo o último");
+            }
+            let timestamp_us = started.elapsed().as_micros() as i64;
+            match (stored, &resend) {
+                (Stored::I420 { width, height, y, u, v }, Resend::Raw(source)) => {
+                    let mut buffer = I420Buffer::new(*width, *height);
+                    let (dy, du, dv) = buffer.data_mut();
+                    if dy.len() == y.len() && du.len() == u.len() && dv.len() == v.len() {
+                        dy.copy_from_slice(y);
+                        du.copy_from_slice(u);
+                        dv.copy_from_slice(v);
+                        source.capture_frame(&VideoFrame {
+                            rotation: VideoRotation::VideoRotation0,
+                            timestamp_us,
+                            frame_metadata: None,
+                            buffer,
+                        });
+                    }
+                }
+                (Stored::Nv12(data), Resend::Hardware(sender)) => {
+                    let _ = sender.try_send(Nv12Frame { data: data.clone(), timestamp_us });
+                }
+                _ => {}
+            }
+        }
+    });
+    if let Err(err) = spawned {
+        log::warn!("captura: não consegui criar a thread de repetição: {err}");
+    }
+}
+
 /// `Flags` + o intervalo mínimo entre quadros, quando o Windows não limita sozinho.
 pub struct HandlerFlags {
     flags: Flags,
     throttle: Option<Duration>,
+    started: Instant,
+    keep: Arc<Keepalive>,
 }
 
 pub struct ScreenHandler {
@@ -132,6 +231,7 @@ pub struct ScreenHandler {
     started: Instant,
     throttle: Option<Duration>,
     last_frame: Option<Instant>,
+    keep: Arc<Keepalive>,
 }
 
 impl GraphicsCaptureApiHandler for ScreenHandler {
@@ -139,8 +239,8 @@ impl GraphicsCaptureApiHandler for ScreenHandler {
     type Error = BoxError;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        let HandlerFlags { flags, throttle } = ctx.flags;
-        Ok(Self { flags, started: Instant::now(), throttle, last_frame: None })
+        let HandlerFlags { flags, throttle, started, keep } = ctx.flags;
+        Ok(Self { flags, started, throttle, last_frame: None, keep })
     }
 
     fn on_frame_arrived(
@@ -208,7 +308,11 @@ impl GraphicsCaptureApiHandler for ScreenHandler {
                 let mut data = vec![0u8; (width * height * 3 / 2) as usize];
                 let (y, uv) = data.split_at_mut((width * height) as usize);
                 yuv_helper::argb_to_nv12(bgra, pitch, y, width, uv, width, width as i32, height as i32);
+                if self.keep.wants_copy() {
+                    self.keep.store(Stored::Nv12(data.clone()));
+                }
                 let _ = sender.try_send(Nv12Frame { data, timestamp_us }); // cheio = codificador ocupado: descarta
+                self.keep.mark_sent();
                 return Ok(());
             }
         }
@@ -224,6 +328,11 @@ impl GraphicsCaptureApiHandler for ScreenHandler {
 
         match &self.flags.sink {
             Sink::Raw(source) => {
+                if self.keep.wants_copy() {
+                    let (y, u, v) = i420.data_mut();
+                    let (y, u, v) = (y.to_vec(), u.to_vec(), v.to_vec());
+                    self.keep.store(Stored::I420 { width: out_w, height: out_h, y, u, v });
+                }
                 let video_frame = VideoFrame {
                     rotation: VideoRotation::VideoRotation0,
                     timestamp_us,
@@ -238,9 +347,13 @@ impl GraphicsCaptureApiHandler for ScreenHandler {
                 let mut data = vec![0u8; (out_w * out_h * 3 / 2) as usize];
                 let (dy, duv) = data.split_at_mut((out_w * out_h) as usize);
                 yuv_helper::i420_to_nv12(y, sy, u, su, v, sv, dy, out_w, duv, out_w, out_w as i32, out_h as i32);
+                if self.keep.wants_copy() {
+                    self.keep.store(Stored::Nv12(data.clone()));
+                }
                 let _ = sender.try_send(Nv12Frame { data, timestamp_us });
             }
         }
+        self.keep.mark_sent();
         Ok(())
     }
 
@@ -273,7 +386,14 @@ pub fn start(target: Target, fps: u32, flags: Flags) -> Result<Control, String> 
         (MinimumUpdateIntervalSettings::Default, Some(interval * 9 / 10))
     };
     log::info!("captura: cursor {cursor:?}, borda {border:?}, intervalo {min_interval:?}");
-    let flags = HandlerFlags { flags, throttle };
+    let started = Instant::now();
+    let keep = Arc::new(Keepalive { last: Mutex::new(None), sent_at: Mutex::new(started), copied_at: Mutex::new(None) });
+    let resend = match &flags.sink {
+        Sink::Raw(source) => Resend::Raw(source.clone()),
+        Sink::Hardware { sender, .. } => Resend::Hardware(sender.clone()),
+    };
+    spawn_keepalive(keep.clone(), resend, flags.stop.clone(), started);
+    let flags = HandlerFlags { flags, throttle, started, keep };
     macro_rules! run {
         ($item:expr) => {
             ScreenHandler::start_free_threaded(Settings::new(

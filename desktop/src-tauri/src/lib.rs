@@ -46,6 +46,8 @@ pub fn run() {
             stream::gpu_encoder,
             stream::start_stream,
             stream::stop_stream,
+            stream::set_audio_mix,
+            stream::audio_levels,
             mini::set_mini_mode,
             hotkeys::set_clip_hotkeys,
             hotkeys::set_stream_hotkey,

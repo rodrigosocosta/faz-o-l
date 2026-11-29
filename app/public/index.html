@@ -86,6 +86,9 @@
           <button type="button" class="button primary" id="btn-broadcast" hidden>
             <svg class="icon" aria-hidden="true"><use href="/img/icones.svg#i-broadcast"></use></svg><span>Transmitir</span>
           </button>
+          <button type="button" class="button ghost" id="btn-mixer" title="Volume do que vai para a live" hidden>
+            <svg class="icon" aria-hidden="true"><use href="/img/icones.svg#i-volume"></use></svg><span>Áudio da live</span>
+          </button>
           <button type="button" class="button danger" id="btn-stop-live" hidden>
             <svg class="icon" aria-hidden="true"><use href="/img/icones.svg#i-stop"></use></svg><span id="btn-stop-live-text">Encerrar live</span>
           </button>
@@ -545,6 +548,24 @@
         <button type="button" class="button ghost" id="confirm-cancel">Cancelar</button>
         <button type="button" class="button danger" id="confirm-ok"></button>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-mixer" aria-labelledby="mixer-title">
+    <header class="dialog-head">
+      <h2 id="mixer-title">Áudio da live</h2>
+      <button type="button" class="icon-btn ghost" data-close title="Fechar janela" aria-label="Fechar janela"><svg class="icon" aria-hidden="true"><use href="/img/icones.svg#i-close"></use></svg></button>
+    </header>
+    <div class="dialog-body stack">
+      <p class="small">O que quem assiste escuta. As barras mostram o som de cada programa agora: se a sua voz aparecer em algum, deixe ele no mudo. Vale na hora e fica salvo.</p>
+      <div class="mixer-row mixer-master">
+        <span class="mixer-name">Volume geral</span>
+        <span class="mixer-meter"><i id="mixer-master-meter"></i></span>
+        <input type="range" id="mixer-master" min="0" max="300" step="5" aria-label="Volume geral da live" />
+        <output id="mixer-master-value" class="mixer-value"></output>
+      </div>
+      <ul id="mixer-apps" class="mixer-list"></ul>
+      <p class="small" id="mixer-empty">Nenhum programa com som agora. Toque algo para ele aparecer aqui.</p>
     </div>
   </dialog>
 

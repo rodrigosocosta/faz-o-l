@@ -356,3 +356,36 @@ pub async fn stop_stream(app: AppHandle, state: State<'_, StreamState>) -> Resul
     }
     Ok(())
 }
+
+#[derive(Deserialize)]
+pub struct AppVolume {
+    pub exe: String,
+    pub volume: f32,
+}
+
+/// Mixer de quem transmite: volume geral (1.0 = 100%, até 3.0) e volume por programa
+/// (0 = mudo). Vale na hora, com ou sem live no ar.
+#[tauri::command]
+pub fn set_audio_mix(master: f32, apps: Vec<AppVolume>) {
+    #[cfg(windows)]
+    {
+        let control = crate::audio::control();
+        control.set_master(master);
+        for app in apps.iter().take(64) {
+            control.set_app(&app.exe, app.volume);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (master, apps);
+}
+
+/// Picos de som desde a última leitura (medidores do mixer).
+#[tauri::command]
+pub fn audio_levels() -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        return crate::audio::control().take_levels();
+    }
+    #[allow(unreachable_code)]
+    json!({ "master": 0.0, "apps": [] })
+}

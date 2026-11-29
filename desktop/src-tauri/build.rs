@@ -12,6 +12,8 @@ fn main() {
             "gpu_encoder",
             "start_stream",
             "stop_stream",
+            "set_audio_mix",
+            "audio_levels",
             "set_mini_mode",
             "set_clip_hotkeys",
             "set_stream_hotkey",

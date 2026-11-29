@@ -52,6 +52,8 @@ fn allow_remote(app: &AppHandle, origin: &Url) {
         .permission("allow-update-status")
         .permission("allow-start-stream")
         .permission("allow-stop-stream")
+        .permission("allow-set-audio-mix")
+        .permission("allow-audio-levels")
         .permission("allow-set-mini-mode")
         .permission("allow-set-clip-hotkeys")
         .permission("allow-set-stream-hotkey")

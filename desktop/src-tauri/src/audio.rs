@@ -11,8 +11,8 @@
 //! pra cada um que passa no filtro e mistura tudo em quadros de 10 ms, no ritmo do relógio.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,112 @@ const REFRESH_EVERY: Duration = Duration::from_secs(2);
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 const DISCORD_EXES: [&str; 4] = ["discord.exe", "discordptb.exe", "discordcanary.exe", "discorddevelopment.exe"];
+
+// ---------------------------------------------------------------------------
+// Mixer de quem transmite (igual ao OBS): volume geral da live e volume/mudo por
+// programa. Vale na hora, inclusive com a live no ar. A trilha das vozes (clipes)
+// não passa por aqui.
+// ---------------------------------------------------------------------------
+
+/// Volume geral máximo (300%): o som do PC costuma chegar baixo na live.
+pub const MAX_GAIN: f32 = 3.0;
+
+pub struct AudioControl {
+    /// Volume geral (bits de um f32; 1.0 = 100%)
+    master: AtomicU32,
+    /// Volume por executável ("chrome.exe" -> 0.0 a 3.0; 0 = mudo)
+    apps: Mutex<HashMap<String, f32>>,
+    /// Picos medidos desde a última leitura da página (pra os medidores)
+    levels: Mutex<Levels>,
+}
+
+#[derive(Default)]
+struct Levels {
+    master: f32,
+    apps: HashMap<String, f32>,
+}
+
+pub fn control() -> &'static AudioControl {
+    static CONTROL: OnceLock<AudioControl> = OnceLock::new();
+    CONTROL.get_or_init(|| AudioControl {
+        master: AtomicU32::new(1.0f32.to_bits()),
+        apps: Mutex::new(HashMap::new()),
+        levels: Mutex::new(Levels::default()),
+    })
+}
+
+impl AudioControl {
+    pub fn set_master(&self, gain: f32) {
+        let gain = if gain.is_finite() { gain.clamp(0.0, MAX_GAIN) } else { 1.0 };
+        self.master.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    fn master(&self) -> f32 {
+        f32::from_bits(self.master.load(Ordering::Relaxed))
+    }
+
+    pub fn set_app(&self, exe: &str, gain: f32) {
+        let gain = if gain.is_finite() { gain.clamp(0.0, MAX_GAIN) } else { 1.0 };
+        let mut apps = self.apps.lock().unwrap_or_else(|e| e.into_inner());
+        let key = exe.trim().to_lowercase();
+        if (gain - 1.0).abs() < f32::EPSILON {
+            apps.remove(&key);
+        } else {
+            apps.insert(key, gain);
+        }
+    }
+
+    fn app(&self, exe: &str) -> f32 {
+        self.apps.lock().map(|a| a.get(exe).copied().unwrap_or(1.0)).unwrap_or(1.0)
+    }
+
+    fn record(&self, master: f32, apps: &[(String, f32)]) {
+        let mut levels = self.levels.lock().unwrap_or_else(|e| e.into_inner());
+        levels.master = levels.master.max(master);
+        for (exe, peak) in apps {
+            let e = levels.apps.entry(exe.clone()).or_default();
+            *e = e.max(*peak);
+        }
+    }
+
+    /// Picos desde a última chamada (0 a 1) e zera. Programas sem som somem da lista.
+    pub fn take_levels(&self) -> serde_json::Value {
+        let mut levels = self.levels.lock().unwrap_or_else(|e| e.into_inner());
+        let mut apps: Vec<(String, f32)> = levels.apps.drain().collect();
+        apps.sort_by(|a, b| a.0.cmp(&b.0));
+        let master = std::mem::take(&mut levels.master);
+        serde_json::json!({
+            "master": master.min(1.0),
+            "apps": apps.into_iter().map(|(exe, peak)| serde_json::json!({ "exe": exe, "peak": peak.min(1.0) })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Limita sem estourar: até 0,9 passa igual; acima, comprime suave até 1,0.
+fn soft_clip(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.9 {
+        x
+    } else {
+        x.signum() * (0.9 + 0.1 * ((a - 0.9) / 0.1).tanh())
+    }
+}
+
+/// Aplica o volume geral e devolve o pico (pra o medidor).
+fn apply_master(mix: &mut [f32]) -> f32 {
+    let gain = control().master();
+    let mut peak = 0f32;
+    for s in mix.iter_mut() {
+        *s = soft_clip(*s * gain);
+        peak = peak.max(s.abs());
+    }
+    peak
+}
+
+/// Nome do executável de um processo (minúsculo), pra o mixer.
+fn exe_of(pid: u32) -> String {
+    processes().get(&pid).map(|p| p.exe.clone()).unwrap_or_else(|| format!("pid {pid}"))
+}
 
 /// Que programas entram na trilha.
 #[derive(Clone, Copy, Debug)]
@@ -84,6 +190,8 @@ fn to_i16(s: f32) -> i16 {
 
 /// Uma captura só (incluir o jogo, ou excluir o próprio app), repassando o que chega.
 fn run_single(source: &NativeAudioSource, stop: &AtomicBool, pid: u32, include_tree: bool) -> Result<(), Box<dyn std::error::Error>> {
+    // "Incluir" = só o jogo (tem nome no mixer); "excluir o app" = o PC todo
+    let label = if include_tree { exe_of(pid) } else { "pc".to_string() };
     let mut client = AudioClient::new_application_loopback_client(pid, include_tree)?;
     let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 200_000 };
     client.initialize_client(&format(), Direction::Capture, mode, None)?;
@@ -99,8 +207,19 @@ fn run_single(source: &NativeAudioSource, stop: &AtomicBool, pid: u32, include_t
         capture.read_from_device_to_deque(&mut queue)?;
         while queue.len() >= BYTES_PER_FRAME {
             let bytes: Vec<u8> = queue.drain(..BYTES_PER_FRAME).collect();
-            let samples = bytes.chunks_exact(4).map(|b| to_i16(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))).collect();
-            send(source, samples);
+            let gain = control().app(&label);
+            let mut app_peak = 0f32;
+            let mut mix: Vec<f32> = bytes
+                .chunks_exact(4)
+                .map(|b| {
+                    let s = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    app_peak = app_peak.max(s.abs());
+                    s * gain
+                })
+                .collect();
+            let peak = apply_master(&mut mix);
+            control().record(peak, &[(label.clone(), app_peak)]);
+            send(source, mix.into_iter().map(to_i16).collect());
         }
     }
     client.stop_stream().ok();
@@ -112,6 +231,8 @@ fn run_single(source: &NativeAudioSource, stop: &AtomicBool, pid: u32, include_t
 // ---------------------------------------------------------------------------
 
 struct Capture {
+    /// Executável (pra o volume por programa do mixer)
+    exe: String,
     client: AudioClient,
     capture: AudioCaptureClient,
     _event: Handle,
@@ -120,7 +241,7 @@ struct Capture {
 }
 
 impl Capture {
-    fn open(pid: u32) -> Result<Self, Box<dyn std::error::Error>> {
+    fn open(pid: u32, exe: String) -> Result<Self, Box<dyn std::error::Error>> {
         let mut client = AudioClient::new_application_loopback_client(pid, true)?;
         // 100 ms de buffer: a mistura lê a cada ~10-15 ms sem esperar evento
         let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 1_000_000 };
@@ -128,7 +249,7 @@ impl Capture {
         let event = client.set_get_eventhandle()?;
         let capture = client.get_audiocaptureclient()?;
         client.start_stream()?;
-        Ok(Self { client, capture, _event: event, queue: VecDeque::with_capacity(MAX_QUEUE_BYTES), primed: false })
+        Ok(Self { exe, client, capture, _event: event, queue: VecDeque::with_capacity(MAX_QUEUE_BYTES), primed: false })
     }
 
     /// Lê tudo o que chegou (cada leitura traz um pacote só).
@@ -143,8 +264,9 @@ impl Capture {
         Ok(())
     }
 
-    /// Soma até 10 ms desta captura em `mix`.
-    fn mix_into(&mut self, mix: &mut [f32]) -> f32 {
+    /// Soma até 10 ms desta captura em `mix`, com o volume do programa. Devolve o pico
+    /// antes do volume (o medidor mostra se o programa tem som, mesmo no mudo).
+    fn mix_into(&mut self, mix: &mut [f32], gain: f32) -> f32 {
         if !self.primed {
             if self.queue.len() < PRIME_BYTES {
                 return 0.0;
@@ -157,7 +279,7 @@ impl Capture {
         for (acc, b) in mix.iter_mut().zip(bytes.chunks_exact(4)) {
             let s = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             peak = peak.max(s.abs());
-            *acc += s;
+            *acc += s * gain;
         }
         if n < BYTES_PER_FRAME {
             self.primed = false; // acabou o som (ou atrasou): espera juntar de novo
@@ -245,7 +367,7 @@ fn spawn_manager(pick: Pick, stop: Arc<AtomicBool>, shared: Arc<std::sync::Mutex
 fn spawn_opener(pick: Pick, pid: u32, shared: Arc<std::sync::Mutex<Shared>>, tx: std::sync::mpsc::Sender<Msg>) {
     let _ = std::thread::Builder::new().name(format!("fazol-audio-abre-{pid}")).spawn(move || {
         let _ = wasapi::initialize_mta().ok();
-        let result = Capture::open(pid);
+        let result = Capture::open(pid, exe_of(pid));
         let mut s = shared.lock().unwrap();
         if s.opening.remove(&pid).is_none() {
             return; // demorou demais e já foi dado como travado
@@ -272,6 +394,7 @@ fn run_mixer(source: &NativeAudioSource, stop: &Arc<AtomicBool>, pick: Pick) -> 
 
     let mut captures: HashMap<u32, Capture> = HashMap::new();
     let mut want: HashSet<u32> = HashSet::new();
+    let live_track = !matches!(pick, Pick::Discord);
     let start = Instant::now();
     let mut emitted: u64 = 0;
     // Pra o log: pico de som de cada programa nos últimos 10 s
@@ -318,10 +441,20 @@ fn run_mixer(source: &NativeAudioSource, stop: &Arc<AtomicBool>, pick: Pick) -> 
         }
         while emitted < due {
             let mut mix = vec![0f32; SAMPLES_PER_FRAME];
+            let mut app_peaks: Vec<(String, f32)> = Vec::with_capacity(captures.len());
             for (pid, c) in captures.iter_mut() {
-                let peak = c.mix_into(&mut mix);
+                // As vozes (clipes) não passam pelo mixer da live
+                let gain = if live_track { control().app(&c.exe) } else { 1.0 };
+                let peak = c.mix_into(&mut mix, gain);
                 let e = peaks.entry(*pid).or_default();
                 *e = e.max(peak);
+                if live_track {
+                    app_peaks.push((c.exe.clone(), peak));
+                }
+            }
+            if live_track {
+                let peak = apply_master(&mut mix);
+                control().record(peak, &app_peaks);
             }
             send(source, mix.into_iter().map(to_i16).collect());
             emitted += 1;
@@ -467,7 +600,7 @@ mod tests {
             let mut caps: Vec<(u32, Capture)> = wanted(pick, std::process::id())
                 .unwrap()
                 .into_iter()
-                .filter_map(|p| Capture::open(p).ok().map(|c| (p, c)))
+                .filter_map(|p| Capture::open(p, exe_of(p)).ok().map(|c| (p, c)))
                 .collect();
             let mut stats: HashMap<u32, (usize, f32)> = HashMap::new();
             let until = Instant::now() + Duration::from_secs(3);

@@ -296,6 +296,7 @@ function renderRoomActions() {
   const live = !!state.local || appLive;
   $('#btn-broadcast').hidden = !inRoom || live;
   $('#btn-stop-live').hidden = !inRoom || !live;
+  $('#btn-mixer').hidden = !inRoom || !state.local?.native;
   $('#btn-stop-live').disabled = appLive && !state.local;
   $('#btn-stop-live').title = appLive && !state.local ? 'Você está ao vivo pelo app: pare por lá' : '';
   $('#btn-stop-live-text').textContent = appLive && !state.local ? 'Ao vivo pelo app' : 'Encerrar live';
@@ -2311,6 +2312,8 @@ async function setupDesktop() {
   // Atalhos globais (padrão Ctrl+F9/F10/F11): clipa sem abrir o diálogo, porque você está no jogo
   await desktop.event.listen('clip-hotkey', ({ payload }) => hotkeyClip(Number(payload)));
   await applyClipHotkeys();
+  // Mixer de áudio salvo (volume geral e por programa)
+  await pushAudioMix();
   // Transmissão rápida: atalho global ou menu do ícone na bandeja
   await desktop.event.listen('stream-hotkey', () => quickStream());
   await applyStreamHotkey();
@@ -2537,6 +2540,171 @@ async function hotkeyClip(seconds) {
     hotkeyBusy = false;
   }
 }
+
+// ---------------- áudio da live (mixer do app desktop) ----------------
+// Igual ao OBS: volume geral e volume/mudo por programa do que vai para a live.
+// Fica salvo neste aparelho e é reenviado ao app sempre que abre.
+
+const MIXER_MAX = 300; // %
+let mixerTimer = null;
+const mixerSeen = new Set(); // programas que tiveram som nesta sessão
+
+function audioMix() {
+  try {
+    const saved = JSON.parse(store.get('audio-mix', 'null'));
+    if (saved && typeof saved === 'object') {
+      const master = Number(saved.master);
+      return {
+        master: Number.isFinite(master) ? Math.min(MIXER_MAX, Math.max(0, master)) : 100,
+        apps: saved.apps && typeof saved.apps === 'object' ? saved.apps : {},
+      };
+    }
+  } catch { /* volta pro padrão */ }
+  return { master: 100, apps: {} };
+}
+
+/** Manda o mixer salvo para o app (o app novo aplica na hora, com ou sem live). */
+async function pushAudioMix(mix = audioMix()) {
+  if (!desktop) return false;
+  try {
+    await desktop.core.invoke('set_audio_mix', {
+      master: mix.master / 100,
+      apps: Object.entries(mix.apps).map(([exe, volume]) => ({ exe, volume: Number(volume) / 100 })),
+    });
+    return true;
+  } catch {
+    return false; // app antigo
+  }
+}
+
+function saveAudioMix(mix) {
+  store.set('audio-mix', JSON.stringify(mix));
+  pushAudioMix(mix);
+}
+
+const APP_NAMES = {
+  pc: 'Todo o PC', 'chrome.exe': 'Chrome', 'msedge.exe': 'Edge', 'firefox.exe': 'Firefox', 'opera.exe': 'Opera',
+  'brave.exe': 'Brave', 'spotify.exe': 'Spotify', 'league of legends.exe': 'League of Legends',
+  'leagueclientux.exe': 'Cliente do LoL', 'leagueclientuxrender.exe': 'Cliente do LoL', 'riotclientservices.exe': 'Riot Client',
+  'cs2.exe': 'Counter-Strike 2', 'valorant-win64-shipping.exe': 'VALORANT', 'steam.exe': 'Steam', 'steamwebhelper.exe': 'Steam',
+  'svchost.exe': 'Serviço do Windows (escutar este dispositivo?)', 'audiodg.exe': 'Áudio do Windows',
+};
+const appName = (exe) => APP_NAMES[exe] || exe.replace(/\.exe$/i, '');
+
+function mixerRow(exe) {
+  const li = document.createElement('li');
+  li.className = 'mixer-row';
+  li.dataset.exe = exe;
+  const name = document.createElement('span');
+  name.className = 'mixer-name';
+  name.textContent = appName(exe);
+  if (appName(exe) !== exe && exe !== 'pc') {
+    const small = document.createElement('small');
+    small.textContent = exe;
+    name.append(small);
+  }
+  const mute = document.createElement('button');
+  mute.type = 'button';
+  mute.className = 'icon-btn ghost';
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.min = '0';
+  range.max = String(MIXER_MAX);
+  range.step = '5';
+  range.setAttribute('aria-label', `Volume de ${appName(exe)}`);
+  const value = document.createElement('output');
+  value.className = 'mixer-value';
+  const meter = document.createElement('span');
+  meter.className = 'mixer-meter';
+  meter.append(document.createElement('i'));
+
+  const paint = () => {
+    const volume = Number(audioMix().apps[exe] ?? 100);
+    range.value = String(volume);
+    value.textContent = `${volume}%`;
+    const muted = volume === 0;
+    li.classList.toggle('muted', muted);
+    mute.setAttribute('aria-pressed', String(muted));
+    mute.title = muted ? `Ativar ${appName(exe)} na live` : `Tirar ${appName(exe)} da live`;
+    mute.setAttribute('aria-label', mute.title);
+    mute.innerHTML = `<svg class="icon" aria-hidden="true"><use href="/img/icones.svg#i-${muted ? 'mute' : 'volume'}"></use></svg>`;
+  };
+  const setVolume = (volume) => {
+    const mix = audioMix();
+    if (volume === 100) delete mix.apps[exe];
+    else mix.apps[exe] = volume;
+    saveAudioMix(mix);
+    paint();
+  };
+  range.addEventListener('input', () => setVolume(Number(range.value)));
+  mute.addEventListener('click', () => {
+    const current = Number(audioMix().apps[exe] ?? 100);
+    // Mudo guarda o volume anterior pra voltar nele
+    if (current === 0) setVolume(Number(li.dataset.before || 100) || 100);
+    else {
+      li.dataset.before = String(current);
+      setVolume(0);
+    }
+  });
+  li.append(name, mute, range, value, meter);
+  paint();
+  return li;
+}
+
+const meterWidth = (peak) => `${Math.round(Math.min(1, Math.sqrt(Math.max(0, peak))) * 100)}%`;
+
+function renderMixer() {
+  const mix = audioMix();
+  $('#mixer-master').value = String(mix.master);
+  $('#mixer-master-value').textContent = `${mix.master}%`;
+  const names = new Set([...mixerSeen, ...Object.keys(mix.apps)]);
+  const list = $('#mixer-apps');
+  const existing = new Map([...list.children].map((li) => [li.dataset.exe, li]));
+  const rows = [...names].sort((a, b) => appName(a).localeCompare(appName(b))).map((exe) => existing.get(exe) || mixerRow(exe));
+  list.replaceChildren(...rows);
+  $('#mixer-empty').hidden = rows.length > 0;
+}
+
+async function pollMixer() {
+  let levels;
+  try {
+    levels = await desktop.core.invoke('audio_levels');
+  } catch {
+    return;
+  }
+  $('#mixer-master-meter').style.width = meterWidth(levels.master);
+  let added = false;
+  const peaks = new Map();
+  for (const { exe, peak } of levels.apps || []) {
+    peaks.set(exe, peak);
+    if (!mixerSeen.has(exe)) {
+      mixerSeen.add(exe);
+      added = true;
+    }
+  }
+  if (added) renderMixer();
+  for (const li of $('#mixer-apps').children) {
+    li.querySelector('.mixer-meter i').style.width = meterWidth(peaks.get(li.dataset.exe) || 0);
+  }
+}
+
+$('#mixer-master').addEventListener('input', (e) => {
+  const mix = audioMix();
+  mix.master = Number(e.target.value);
+  $('#mixer-master-value').textContent = `${mix.master}%`;
+  saveAudioMix(mix);
+});
+$('#btn-mixer').addEventListener('click', async () => {
+  if (!(await pushAudioMix())) return toast('Atualize o app para controlar o áudio da live.', true);
+  renderMixer();
+  $('#dlg-mixer').showModal();
+  clearInterval(mixerTimer);
+  mixerTimer = setInterval(pollMixer, 120);
+});
+$('#dlg-mixer').addEventListener('close', () => {
+  clearInterval(mixerTimer);
+  mixerTimer = null;
+});
 
 // ---------------- transmissão rápida (app desktop) ----------------
 // Pré-configuração salva neste aparelho. O atalho global ou o menu do ícone na bandeja

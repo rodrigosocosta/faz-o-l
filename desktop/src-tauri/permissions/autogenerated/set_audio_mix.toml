@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-audio-mix"
+description = "Enables the set_audio_mix command without any pre-configured scope."
+commands.allow = ["set_audio_mix"]
+
+[[permission]]
+identifier = "deny-set-audio-mix"
+description = "Denies the set_audio_mix command without any pre-configured scope."
+commands.deny = ["set_audio_mix"]
