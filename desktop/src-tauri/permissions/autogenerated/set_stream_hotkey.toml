@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-stream-hotkey"
+description = "Enables the set_stream_hotkey command without any pre-configured scope."
+commands.allow = ["set_stream_hotkey"]
+
+[[permission]]
+identifier = "deny-set-stream-hotkey"
+description = "Denies the set_stream_hotkey command without any pre-configured scope."
+commands.deny = ["set_stream_hotkey"]

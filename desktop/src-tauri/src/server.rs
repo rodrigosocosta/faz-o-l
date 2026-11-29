@@ -54,6 +54,8 @@ fn allow_remote(app: &AppHandle, origin: &Url) {
         .permission("allow-stop-stream")
         .permission("allow-set-mini-mode")
         .permission("allow-set-clip-hotkeys")
+        .permission("allow-set-stream-hotkey")
+        .permission("allow-show-main-window")
         .permission("allow-check-update")
         .permission("core:window:allow-start-dragging");
     if let Err(err) = app.add_capability(capability) {

@@ -14,6 +14,8 @@ fn main() {
             "stop_stream",
             "set_mini_mode",
             "set_clip_hotkeys",
+            "set_stream_hotkey",
+            "show_main_window",
             "check_update",
         ]),
     ))

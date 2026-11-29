@@ -11,6 +11,7 @@ mod logfile;
 mod mini;
 mod server;
 mod stream;
+mod tray;
 mod updater;
 
 /// Modo de teste sem janela (`--test-stream`). Retorna o código de saída.
@@ -47,11 +48,17 @@ pub fn run() {
             stream::stop_stream,
             mini::set_mini_mode,
             hotkeys::set_clip_hotkeys,
+            hotkeys::set_stream_hotkey,
+            tray::show_main_window,
         ])
+        .on_window_event(tray::on_window_event)
         .setup(|app| {
             server::open_main_window(app.handle())?;
             let _ = updater::spawn(app.handle().clone());
             hotkeys::register(app.handle());
+            if let Err(err) = tray::setup(app.handle()) {
+                log::warn!("não consegui criar o ícone da bandeja: {err}");
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

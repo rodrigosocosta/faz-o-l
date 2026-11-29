@@ -77,6 +77,18 @@ branches ainda podem gerar instaladores sem atualização automática.
 O `./install.sh update` continua atualizando os containers na VPS; a release
 é publicada pelo GitHub Actions após o push na `main`.
 
+## Bandeja e transmissão rápida
+
+- **Minimizar** esconde a janela e deixa o Faz o L só no ícone ao lado do relógio.
+  A sala continua conectada. Clique no ícone para reabrir; o menu tem
+  **Iniciar transmissão rápida / Parar transmissão** e **Sair**. Fechar no X
+  continua encerrando o app.
+- **Transmissão rápida** (Configurações → App Windows): atalho global (padrão
+  `Ctrl+F8`) e pré-configuração de fonte, qualidade, codec, som, áudio e esticar.
+  O atalho ou o menu da bandeja inicia a live com essas opções; usar de novo encerra.
+  Precisa estar na sala de um canal. Se algo impedir (fora da sala, jogo fechado,
+  sem vaga), a janela volta a aparecer com o motivo.
+
 ## Atualização automática do app instalado
 
 O app consulta a última release ao abrir. Ao encontrar uma versão superior,
