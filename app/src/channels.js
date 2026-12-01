@@ -20,6 +20,8 @@ export const discordBridge = {
   listTextChannels: null,
   /** (guildId) => Promise — tira o bot do servidor */
   leaveGuild: null,
+  /** (guildId) => [{ id, name, animated }] emojis do servidor (reações nas lives) */
+  listEmojis: null,
 };
 
 const newId = (bytes = 6) => crypto.randomBytes(bytes).toString('base64url');
@@ -237,6 +239,18 @@ export function channelsRouter() {
   router.delete('/api/c/:cid/invites/:code', requireUser, requireMember, requireOwner, (req, res) => {
     sql('DELETE FROM invites WHERE code = ? AND channel_id = ?').run(req.params.code, req.channel.id);
     res.json({ ok: true });
+  });
+
+  // Emojis do servidor do Discord, para as reações nas lives e nos eventos
+  router.get('/api/c/:cid/emotes', requireUser, requireMember, async (req, res) => {
+    const c = req.channel;
+    let emotes = [];
+    try {
+      if (c.guild_id && discordBridge.listEmojis) emotes = await discordBridge.listEmojis(c.guild_id);
+    } catch (err) {
+      logger.warn('[canais] Falha ao listar emojis do Discord:', err?.message || err);
+    }
+    res.set('Cache-Control', 'private, max-age=300').json({ emotes });
   });
 
   // Canais de texto do Discord para avisos e clipes (só o dono)

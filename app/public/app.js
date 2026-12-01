@@ -639,7 +639,10 @@ function wireRoom(room) {
       loadEvent();
     })
     .on(RoomEvent.RoomMetadataChanged, onRoomMetadata)
-    .on(RoomEvent.DataReceived, onEventSyncData)
+    .on(RoomEvent.DataReceived, (...args) => {
+      onEventSyncData(...args);
+      onReactionData(...args);
+    })
     .on(RoomEvent.Disconnected, (reason) => {
       if (state.leaving) return;
       state.room = null;
@@ -845,6 +848,7 @@ function ensureTile(id, name, isLocal = false) {
 /** Destacar, Teatro e Tela cheia: iguais para lives e para o evento. */
 function wireViewControls(tile) {
   const { el, id } = tile;
+  wireReactions(tile);
   el.querySelector('.ctl-focus').addEventListener('click', () => {
     state.focus = id;
     if (state.layoutMode === 'split') setLayout('focus');
@@ -3058,6 +3062,195 @@ $('#set-sound-volume').addEventListener('change', (e) => {
 $('#set-sound-test').addEventListener('click', () => {
   SOUND_KINDS.forEach((kind, i) => setTimeout(() => playSound(kind, { force: true }), i * 700));
 });
+
+// ---------------- reações nas lives e no evento ----------------
+// Quem assiste clica em Reagir e escolhe um emoji (ou um emoji do servidor do Discord):
+// ele sobe flutuando por cima do vídeo pra todo mundo da sala. Vai pelo canal de dados
+// do LiveKit, sem passar pelo servidor do site.
+
+const REACTION_TOPIC = 'reaction';
+const REACTION_EMOJIS = ['😂', '🔥', '👏', '❤️', '😮', '😢', '💀', '🤡', '🎉', '👀', '🫡', '💯', '😡', '🙏', '👍', '👎'];
+const REACTION_SEND_GAP = 250; // ms entre reações de quem envia
+const REACTION_MAX_PER_SEC = 6; // por pessoa, ao receber
+const REACTION_MAX_ON_SCREEN = 40;
+let reactionEmotes = { channel: null, list: null, loading: null };
+let reactionSentAt = 0;
+const reactionRate = new Map(); // dono -> { at, count }
+
+const emoteUrl = (id, animated) => `https://cdn.discordapp.com/emojis/${id}.${animated ? 'gif' : 'webp'}?size=64`;
+
+async function loadReactionEmotes() {
+  const channel = state.channel?.id;
+  if (!channel) return [];
+  if (reactionEmotes.channel === channel && reactionEmotes.list) return reactionEmotes.list;
+  if (reactionEmotes.channel !== channel || !reactionEmotes.loading) {
+    reactionEmotes = {
+      channel,
+      list: null,
+      loading: api(ch('/emotes'))
+        .then((res) => (Array.isArray(res.emotes) ? res.emotes : []))
+        .catch(() => []),
+    };
+  }
+  const list = await reactionEmotes.loading;
+  if (reactionEmotes.channel === channel) reactionEmotes.list = list;
+  return list;
+}
+
+/** Id do tile igual para todos: a sua própria live aparece como "__local__" só pra você. */
+const reactionTarget = (tileId) => (tileId === '__local__' ? state.room?.localParticipant.identity : tileId);
+const reactionTile = (target) =>
+  state.tiles.get(target === state.room?.localParticipant.identity ? '__local__' : target) || null;
+
+function wireReactions(tile) {
+  const controls = tile.el.querySelector('.player-controls');
+  const anchor = controls?.querySelector('.ctl-focus');
+  if (!controls || !anchor) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'react-wrap';
+  wrap.innerHTML = `
+    <button type="button" class="icon-btn ghost ctl-react" title="Reagir" aria-label="Reagir" aria-expanded="false">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="2.6"/></svg>
+    </button>
+    <div class="react-menu" role="menu" aria-label="Reações" hidden></div>`;
+  controls.insertBefore(wrap, anchor);
+  const btn = wrap.querySelector('.ctl-react');
+  const menu = wrap.querySelector('.react-menu');
+
+  const close = () => {
+    menu.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outside, true);
+  };
+  const outside = (e) => {
+    if (!wrap.contains(e.target)) close();
+  };
+  const choice = (label, content, reaction) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    if (typeof content === 'string') b.textContent = content;
+    else b.append(content);
+    b.addEventListener('click', () => sendReaction(tile.id, reaction));
+    return b;
+  };
+  const render = async () => {
+    const grid = document.createElement('div');
+    grid.className = 'react-grid';
+    for (const e of REACTION_EMOJIS) grid.append(choice(`Reagir com ${e}`, e, { e }));
+    menu.replaceChildren(grid);
+    const emotes = await loadReactionEmotes();
+    if (menu.hidden || !emotes.length) return;
+    const title = document.createElement('p');
+    title.className = 'overline';
+    title.textContent = 'Do servidor';
+    const custom = document.createElement('div');
+    custom.className = 'react-grid react-emotes';
+    for (const em of emotes) {
+      const img = document.createElement('img');
+      img.src = emoteUrl(em.id, em.animated);
+      img.alt = `:${em.name}:`;
+      img.loading = 'lazy';
+      custom.append(choice(`:${em.name}:`, img, { c: em.id, a: !!em.animated, n: em.name }));
+    }
+    menu.append(title, custom);
+  };
+
+  btn.addEventListener('click', () => {
+    if (!menu.hidden) return close();
+    menu.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', outside, true);
+    render();
+  });
+  menu.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      close();
+      btn.focus();
+    }
+  });
+}
+
+function sendReaction(tileId, reaction) {
+  if (!state.room) return;
+  const now = Date.now();
+  if (now - reactionSentAt < REACTION_SEND_GAP) return;
+  reactionSentAt = now;
+  const target = reactionTarget(tileId);
+  if (!target) return;
+  showReaction(tileId, reaction, state.me?.name || 'Você');
+  const payload = new TextEncoder().encode(JSON.stringify({ t: target, ...reaction }));
+  state.room.localParticipant.publishData(payload, { reliable: false, topic: REACTION_TOPIC }).catch(() => {});
+}
+
+/** Confere o que chegou: só emojis da lista ou ids de emoji do Discord. */
+function cleanReaction(data) {
+  if (!data || typeof data.t !== 'string' || data.t.length > 120) return null;
+  if (typeof data.e === 'string') return REACTION_EMOJIS.includes(data.e) ? { e: data.e } : null;
+  if (typeof data.c === 'string' && /^\d{5,25}$/.test(data.c)) {
+    const n = typeof data.n === 'string' ? data.n.replace(/[^\w-]/g, '').slice(0, 32) : '';
+    return { c: data.c, a: data.a === true, n };
+  }
+  return null;
+}
+
+function onReactionData(payload, participant, _kind, topic) {
+  if (topic !== REACTION_TOPIC || !participant) return;
+  let data;
+  try {
+    data = JSON.parse(new TextDecoder().decode(payload));
+  } catch {
+    return;
+  }
+  const reaction = cleanReaction(data);
+  const tile = reaction && reactionTile(data.t);
+  if (!tile) return;
+  const owner = ownerOf(participant.identity);
+  const now = Date.now();
+  const rate = reactionRate.get(owner);
+  if (rate && now - rate.at < 1000) {
+    if (++rate.count > REACTION_MAX_PER_SEC) return;
+  } else {
+    reactionRate.set(owner, { at: now, count: 1 });
+  }
+  showReaction(tile.id, reaction, participant.name || owner);
+}
+
+function showReaction(tileId, reaction, who) {
+  const tile = state.tiles.get(tileId);
+  const screen = tile?.el.querySelector('.screen');
+  if (!screen) return;
+  let layer = screen.querySelector('.react-layer');
+  if (!layer) {
+    layer = document.createElement('div');
+    layer.className = 'react-layer';
+    layer.setAttribute('aria-hidden', 'true');
+    screen.append(layer);
+  }
+  if (layer.childElementCount >= REACTION_MAX_ON_SCREEN) layer.firstElementChild.remove();
+  const item = document.createElement('div');
+  item.className = 'react-float';
+  // Sobe pela faixa da direita, com um balanço aleatório
+  item.style.setProperty('--x', `${Math.round(8 + Math.random() * 70)}%`);
+  item.style.setProperty('--sway', `${Math.round(Math.random() * 50 - 25)}px`);
+  item.style.setProperty('--dur', `${(2.6 + Math.random() * 1.2).toFixed(2)}s`);
+  const glyph = document.createElement('span');
+  glyph.className = 'react-glyph';
+  if (reaction.e) glyph.textContent = reaction.e;
+  else {
+    const img = document.createElement('img');
+    img.src = emoteUrl(reaction.c, reaction.a);
+    img.alt = '';
+    glyph.append(img);
+  }
+  const name = document.createElement('small');
+  name.textContent = who;
+  item.append(glyph, name);
+  item.addEventListener('animationend', () => item.remove());
+  layer.append(item);
+}
 
 // ---------------- evento: YouTube assistido junto ----------------
 // Ninguém transmite: cada um toca o vídeo direto do YouTube e o servidor diz em que

@@ -86,6 +86,23 @@ export async function startBot() {
       .map((c) => ({ id: c.id, name: c.name }));
   };
 
+  // Emojis do servidor (reações no site). Guardados 5 min pra não bater na API a cada sala.
+  const emojiCache = new Map(); // guildId -> { at, list }
+  discordBridge.listEmojis = async (guildId) => {
+    const cached = emojiCache.get(guildId);
+    if (cached && Date.now() - cached.at < 5 * 60_000) return cached.list;
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) return [];
+    const emojis = await guild.emojis.fetch();
+    const list = [...emojis.values()]
+      .filter((e) => e.available !== false && e.id && e.name)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, 200)
+      .map((e) => ({ id: e.id, name: e.name, animated: !!e.animated }));
+    emojiCache.set(guildId, { at: Date.now(), list });
+    return list;
+  };
+
   discordBridge.leaveGuild = async (guildId) => {
     const guild = client.guilds.cache.get(guildId) || (await client.guilds.fetch(guildId).catch(() => null));
     if (guild) {

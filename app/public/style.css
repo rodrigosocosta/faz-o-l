@@ -282,6 +282,29 @@ a.person:hover strong { text-decoration: underline; }
 .clip-menu button:hover { background: var(--hover); }
 .clip-menu select { min-height: 36px !important; font-size: .85rem; margin-top: 4px; }
 
+/* reações: menu de emojis e emojis subindo por cima do vídeo */
+.react-wrap { position: relative; }
+.react-menu { position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 7; width: min(296px, calc(100vw - 32px)); max-height: min(320px, 60vh); overflow-y: auto; padding: 6px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 9px; box-shadow: 0 14px 40px #0007; }
+.react-menu .overline { padding: 8px 6px 4px; margin: 0; }
+.react-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+.react-grid button { display: grid; place-items: center; aspect-ratio: 1; min-width: 0; min-height: 0; padding: 0; background: none; border-radius: 6px; font-size: 1.3rem; line-height: 1; cursor: pointer; transition: transform .1s ease, background .1s ease; }
+.react-grid button:hover, .react-grid button:focus-visible { background: var(--hover); transform: scale(1.15); }
+.react-grid img { width: 26px; height: 26px; object-fit: contain; }
+.react-layer { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
+.react-float { position: absolute; left: var(--x); bottom: 8px; display: grid; justify-items: center; gap: 2px; animation: react-rise var(--dur, 3s) cubic-bezier(.2, .6, .4, 1) forwards; }
+.react-glyph { font-size: clamp(1.6rem, 4vw, 2.6rem); line-height: 1; filter: drop-shadow(0 2px 4px #0009); }
+.react-glyph img { display: block; width: 1.2em; height: 1.2em; object-fit: contain; }
+.react-float small { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 999px; background: #10110fcc; color: #eff3f9; font-size: .68rem; font-weight: 650; }
+@keyframes react-rise {
+  0% { transform: translate(0, 20px) scale(.6); opacity: 0; }
+  12% { transform: translate(calc(var(--sway) * .3), 0) scale(1.1); opacity: 1; }
+  70% { opacity: 1; }
+  100% { transform: translate(var(--sway), -260px) scale(1); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  @keyframes react-rise { 0% { opacity: 0; } 15%, 75% { opacity: 1; } 100% { opacity: 0; } }
+}
+
 /* picture-in-picture / modo mini */
 .tile-pip-note { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: #0b0c0be0; color: #eff3f9; font-weight: 650; font-size: .9rem; }
 .pip-placeholder { grid-column: 1 / -1; display: grid; justify-items: center; gap: 12px; padding: 32px 16px; color: var(--muted); }
