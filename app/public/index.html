@@ -436,6 +436,14 @@
                 <option value="low">Economia (internet fraca)</option>
               </select>
             </label>
+            <div><h3>Sons de aviso</h3><p class="small">Toca um som curto na sala quando:</p></div>
+            <label class="checkline"><input type="checkbox" id="set-sound-join" /> Alguém entra na chamada</label>
+            <label class="checkline"><input type="checkbox" id="set-sound-stream" /> Alguém começa a transmitir</label>
+            <label class="checkline"><input type="checkbox" id="set-sound-event" /> Alguém começa um evento</label>
+            <label class="field">Volume dos avisos
+              <input type="range" id="set-sound-volume" min="0" max="100" step="5" />
+            </label>
+            <button type="button" class="button ghost" id="set-sound-test">Ouvir os sons</button>
           </section>
 
           <section class="stack" data-section="broadcast">

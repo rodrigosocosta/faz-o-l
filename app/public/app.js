@@ -618,12 +618,12 @@ function wireRoom(room) {
   room
     .on(RoomEvent.TrackSubscribed, onTrackSubscribed)
     .on(RoomEvent.TrackUnsubscribed, onTrackUnsubscribed)
-    .on(RoomEvent.ParticipantConnected, renderPresence)
+    .on(RoomEvent.ParticipantConnected, onParticipantJoined)
     .on(RoomEvent.ParticipantDisconnected, (p) => {
       removeTile(p.identity);
       renderPresence();
     })
-    .on(RoomEvent.TrackPublished, renderPresence)
+    .on(RoomEvent.TrackPublished, onTrackPublished)
     .on(RoomEvent.TrackUnpublished, renderPresence)
     .on(RoomEvent.ParticipantMetadataChanged, renderPresence)
     .on(RoomEvent.LocalTrackUnpublished, (pub) => {
@@ -1980,6 +1980,8 @@ function showSettingsSection(section) {
     watch: () => {
       $('#set-layout').value = store.get('layout', 'theater');
       $('#set-watch-quality').value = store.get('quality', 'high');
+      for (const kind of SOUND_KINDS) $(`#set-sound-${kind}`).checked = soundEnabled(kind);
+      $('#set-sound-volume').value = String(soundVolume());
     },
     broadcast: () => {
       $('#set-stream-quality').replaceChildren(...[...$('#opt-quality').options].map((o) => new Option(o.textContent, o.value)));
@@ -2973,6 +2975,90 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && state.mini) setMiniMode(null);
 });
 
+// ---------------- sons de aviso ----------------
+// Gerados na hora (Web Audio), sem arquivos. Cada aviso pode ser desligado em
+// Configurações → Reprodução.
+
+const SOUND_KINDS = ['join', 'stream', 'event'];
+// Notas (Hz), duração de cada nota (s) e timbre
+const SOUND_NOTES = {
+  join: { notes: [660, 880], step: 0.09, type: 'sine' },
+  stream: { notes: [523.25, 659.25, 783.99], step: 0.08, type: 'triangle' },
+  event: { notes: [783.99, 659.25, 783.99, 1046.5], step: 0.1, type: 'triangle' },
+};
+let soundCtx = null;
+const soundLast = {};
+
+const soundEnabled = (kind) => store.get(`sound-${kind}`, '1') === '1';
+const soundVolume = () => Math.min(100, Math.max(0, Number(store.get('sound-volume', '60')) || 0));
+
+function audioContext() {
+  try {
+    soundCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (soundCtx.state === 'suspended') soundCtx.resume().catch(() => {});
+    return soundCtx;
+  } catch {
+    return null; // sem Web Audio
+  }
+}
+
+function playSound(kind, { force = false } = {}) {
+  if (!force && !soundEnabled(kind)) return;
+  const volume = soundVolume() / 100;
+  if (!volume) return;
+  // Avisos iguais em sequência (ex.: várias pessoas entrando juntas) tocam uma vez
+  const now = Date.now();
+  if (!force && now - (soundLast[kind] || 0) < 1500) return;
+  soundLast[kind] = now;
+  const ctx = audioContext();
+  if (!ctx) return;
+  const { notes, step, type } = SOUND_NOTES[kind];
+  const start = ctx.currentTime + 0.02;
+  notes.forEach((freq, i) => {
+    const t = start + i * step;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(0.25 * volume, t + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + step * 2.2);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + step * 2.3);
+  });
+}
+
+// O navegador só libera som depois de um clique: prepara o contexto no primeiro
+document.addEventListener('pointerdown', () => audioContext(), { once: true });
+
+/** Alguém entrou: só pessoas (não a transmissão do app) e só se ainda não estava na sala por outro aparelho. */
+function onParticipantJoined(p) {
+  renderPresence();
+  const owner = ownerOf(p.identity);
+  if (p.identity.endsWith(DESKTOP_SUFFIX) || owner === state.me?.id) return;
+  const already = allParticipants().some((x) => x !== p && ownerOf(x.identity) === owner);
+  if (!already) playSound('join');
+}
+
+/** Alguém começou a transmitir (navegador ou app). A sua própria live não toca. */
+function onTrackPublished(pub, p) {
+  renderPresence();
+  if (pub.source !== Track.Source.ScreenShare || ownerOf(p.identity) === state.me?.id) return;
+  playSound('stream');
+}
+
+for (const kind of SOUND_KINDS) {
+  $(`#set-sound-${kind}`).addEventListener('change', (e) => store.set(`sound-${kind}`, e.target.checked ? '1' : '0'));
+}
+$('#set-sound-volume').addEventListener('change', (e) => {
+  store.set('sound-volume', e.target.value);
+  playSound('join', { force: true });
+});
+$('#set-sound-test').addEventListener('click', () => {
+  SOUND_KINDS.forEach((kind, i) => setTimeout(() => playSound(kind, { force: true }), i * 700));
+});
+
 // ---------------- evento: YouTube assistido junto ----------------
 // Ninguém transmite: cada um toca o vídeo direto do YouTube e o servidor diz em que
 // segundo todo mundo deve estar (src/events.js). Quem começou o evento (ou o dono do
@@ -3158,7 +3244,10 @@ async function loadEvent() {
 function onRoomMetadata(metadata) {
   try {
     const parsed = JSON.parse(metadata || '{}');
-    if ('event' in parsed) applyEvent(parsed.event);
+    if (!('event' in parsed)) return;
+    // Evento novo com a sala já aberta (ao entrar, um evento em andamento não toca)
+    if (parsed.event && !ev.data && parsed.event.by?.id !== state.me?.id) playSound('event');
+    applyEvent(parsed.event);
   } catch { /* metadados de outra coisa */ }
 }
 
