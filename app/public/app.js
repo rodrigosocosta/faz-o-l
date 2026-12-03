@@ -7,6 +7,7 @@ import {
   VideoPreset,
   VideoQuality,
 } from '/vendor/livekit/livekit-client.esm.mjs';
+import { fetchLeague } from '/football-core.js';
 
 // Perfis de transmissão. "layer" é a versão menor enviada junto (simulcast)
 // para quem escolher "Economia" ou estiver com internet fraca.
@@ -4152,15 +4153,37 @@ function renderLeague() {
   renderLeagueGames();
 }
 
+/**
+ * Dados do campeonato: pelo servidor (cache compartilhado); se ele não conseguir falar
+ * com a ESPN (ela pode bloquear o IP da VPS), busca direto daqui. Depois de uma falha
+ * do servidor, vai direto por 10 min antes de tentar o servidor de novo.
+ */
+async function loadLeagueData() {
+  if (Date.now() > (lg.directUntil || 0)) {
+    try {
+      return await api(`/api/football/${LEAGUE_ID}`);
+    } catch (err) {
+      console.warn('[brasileirão] servidor falhou, buscando direto na ESPN:', err.message);
+      lg.directUntil = Date.now() + 10 * 60_000;
+    }
+  }
+  return fetchLeague(LEAGUE_ID, async (url) => {
+    const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) throw new Error(`ESPN respondeu ${res.status}`);
+    return res.json();
+  });
+}
+
 async function refreshLeague() {
   if (!leagueOn()) return stopLeaguePolling();
   if (lg.loading) return lg.loading;
   lg.loading = (async () => {
     try {
-      lg.data = await api(`/api/football/${LEAGUE_ID}`);
+      lg.data = await loadLeagueData();
       lg.error = '';
     } catch (err) {
-      lg.error = err.message || 'Não deu pra atualizar a tabela.';
+      console.warn('[brasileirão]', err);
+      lg.error = 'Não deu pra carregar a tabela agora. Tentando de novo em instantes.';
     } finally {
       lg.loading = null;
     }
@@ -4177,7 +4200,7 @@ function scheduleLeague() {
   clearTimeout(lg.timer);
   if (!leagueOn()) return;
   const live = lg.data?.matches.some((m) => m.state === 'in');
-  lg.timer = setTimeout(refreshLeague, live ? 30_000 : 5 * 60_000);
+  lg.timer = setTimeout(refreshLeague, live || !lg.data ? 30_000 : 5 * 60_000);
 }
 
 function stopLeaguePolling() {

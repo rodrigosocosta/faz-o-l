@@ -15,7 +15,7 @@ import { db, sql } from './db.js';
 import { LEAGUES } from './football.js';
 
 /** Campeonato do evento (mostra a tabela na sala) ou null. */
-const cleanLeague = (value) => (typeof value === 'string' && LEAGUES[value] ? value : null);
+const cleanLeague = (value) => (typeof value === 'string' && Object.hasOwn(LEAGUES, value) ? value : null);
 
 const { host, apiKey, apiSecret } = config.livekit;
 const roomService = new RoomServiceClient(host, apiKey, apiSecret);
