@@ -9,7 +9,7 @@ import { LEAGUES, fetchLeague } from '../public/football-core.js';
 
 export { LEAGUES };
 
-const LIVE_TTL = 20_000; // jogo rolando (ou começando): placar quase em tempo real
+const LIVE_TTL = 15_000; // jogo rolando (ou começando): placar quase em tempo real
 const IDLE_TTL = 5 * 60_000;
 const SOON = 20 * 60_000; // jogo começa em até 20 min: já atualiza no ritmo de "ao vivo"
 const RETRY_TTL = 60_000; // falhou: espera antes de tentar a ESPN de novo

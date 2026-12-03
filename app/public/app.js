@@ -2986,7 +2986,7 @@ document.addEventListener('keydown', (e) => {
 // Gerados na hora (Web Audio), sem arquivos. Cada aviso pode ser desligado em
 // Configurações → Reprodução.
 
-const SOUND_KINDS = ['join', 'stream', 'event'];
+const SOUND_KINDS = ['join', 'stream', 'event', 'goal'];
 // Notas (Hz), duração de cada nota (s) e timbre
 const SOUND_NOTES = {
   join: { notes: [660, 880], step: 0.09, type: 'sine' },
@@ -3019,6 +3019,7 @@ function playSound(kind, { force = false } = {}) {
   soundLast[kind] = now;
   const ctx = audioContext();
   if (!ctx) return;
+  if (kind === 'goal') return playGoalHorn(ctx, volume);
   const { notes, step, type } = SOUND_NOTES[kind];
   const start = ctx.currentTime + 0.02;
   notes.forEach((freq, i) => {
@@ -3034,6 +3035,76 @@ function playSound(kind, { force = false } = {}) {
     osc.start(t);
     osc.stop(t + step * 2.3);
   });
+}
+
+/**
+ * Gol: buzina de estádio (três toques, o último longo) + a torcida explodindo (ruído
+ * filtrado subindo e descendo). Uns 4 s, bem mais alto que os outros avisos.
+ */
+function playGoalHorn(ctx, volume) {
+  const out = ctx.createGain();
+  out.gain.value = Math.min(1, 0.55 * volume * 1.6);
+  const comp = ctx.createDynamicsCompressor();
+  out.connect(comp).connect(ctx.destination);
+  const t0 = ctx.currentTime + 0.03;
+  // Buzina: acorde de serras (Lá, Dó#, Mi) com um filtro passa-baixa, levemente desafinado
+  [[0, 0.22], [0.3, 0.22], [0.6, 1.5]].forEach(([at, len]) => {
+    const t = t0 + at;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(0.32, t + 0.03);
+    env.gain.setValueAtTime(0.32, t + len - 0.06);
+    env.gain.linearRampToValueAtTime(0, t + len);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2200;
+    env.connect(lp).connect(out);
+    for (const f of [220, 277.18, 329.63, 440]) {
+      for (const detune of [-8, 8]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.value = f;
+        osc.detune.value = detune;
+        osc.connect(env);
+        osc.start(t);
+        osc.stop(t + len + 0.02);
+      }
+    }
+  });
+  // Torcida: ruído branco num passa-banda, cresce e vai sumindo
+  const seconds = 4.2;
+  const buffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * seconds), ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const noise = ctx.createBufferSource();
+  noise.buffer = buffer;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.value = 900;
+  bp.Q.value = 0.6;
+  const crowd = ctx.createGain();
+  crowd.gain.setValueAtTime(0, t0);
+  crowd.gain.linearRampToValueAtTime(0.5, t0 + 0.7);
+  crowd.gain.setValueAtTime(0.5, t0 + 2.2);
+  crowd.gain.exponentialRampToValueAtTime(0.001, t0 + seconds);
+  noise.connect(bp).connect(crowd).connect(out);
+  noise.start(t0);
+  noise.stop(t0 + seconds);
+}
+
+/** Narra o gol em voz alta (voz do sistema em português, se tiver). */
+function narrateGoal(text) {
+  if (!soundEnabled('goal') || !soundVolume() || !('speechSynthesis' in window)) return;
+  try {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'pt-BR';
+    const voice = speechSynthesis.getVoices().find((v) => /^pt(-|_)BR/i.test(v.lang)) || speechSynthesis.getVoices().find((v) => /^pt/i.test(v.lang));
+    if (voice) u.voice = voice;
+    u.rate = 1.05;
+    u.pitch = 1.15;
+    u.volume = Math.min(1, soundVolume() / 100 + 0.3);
+    speechSynthesis.speak(u);
+  } catch { /* sem voz */ }
 }
 
 // O navegador só libera som depois de um clique: prepara o contexto no primeiro
@@ -4178,9 +4249,11 @@ async function refreshLeague() {
   if (!leagueOn()) return stopLeaguePolling();
   if (lg.loading) return lg.loading;
   lg.loading = (async () => {
+    const before = lg.data;
     try {
       lg.data = await loadLeagueData();
       lg.error = '';
+      detectGoals(before, lg.data);
     } catch (err) {
       console.warn('[brasileirão]', err);
       lg.error = 'Não deu pra carregar a tabela agora. Tentando de novo em instantes.';
@@ -4200,7 +4273,8 @@ function scheduleLeague() {
   clearTimeout(lg.timer);
   if (!leagueOn()) return;
   const live = lg.data?.matches.some((m) => m.state === 'in');
-  lg.timer = setTimeout(refreshLeague, live || !lg.data ? 30_000 : 5 * 60_000);
+  // Jogo rolando: a cada 15 s (o servidor guarda 15 s), pra o anúncio de gol sair logo
+  lg.timer = setTimeout(refreshLeague, live ? 15_000 : !lg.data ? 30_000 : 5 * 60_000);
 }
 
 function stopLeaguePolling() {
@@ -4236,6 +4310,131 @@ $('#league-collapse').addEventListener('click', () => {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && leagueOn()) refreshLeague();
 });
+
+// ---------------- gol! ----------------
+// Entre uma atualização e outra, placar que aumentou = gol: sobe um card enorme por cima
+// do evento (time, contra quem, placar, quem fez e o minuto), com buzina, torcida e
+// narração. Vários gols juntos entram em fila.
+
+const GOAL_SHOW_MS = 8000;
+const goalQueue = [];
+let goalShowing = false;
+
+function detectGoals(before, after) {
+  if (!before || !after || before.season !== after.season) return;
+  const old = new Map(before.matches.map((m) => [m.id, m]));
+  const teams = new Map(after.teams.map((t) => [t.id, t]));
+  for (const m of after.matches) {
+    const o = old.get(m.id);
+    if (!o || m.hs == null || m.as == null || m.state === 'pre') continue;
+    for (const [side, teamId, rivalId] of [['hs', m.home, m.away], ['as', m.away, m.home]]) {
+      const from = o[side] ?? 0;
+      // Placar que diminuiu (gol anulado) não anuncia nada
+      for (let n = from + 1; n <= m[side]; n++) {
+        const goal = (m.goals || []).filter((g) => g.team === teamId)[n - 1] || null;
+        goalQueue.push({ match: m, team: teams.get(teamId), rival: teams.get(rivalId), goal, home: teams.get(m.home), away: teams.get(m.away) });
+      }
+    }
+  }
+  // Os do jogo do evento primeiro
+  const hl = eventTeams(after);
+  goalQueue.sort((a, b) => Number(hl.has(b.team?.id)) - Number(hl.has(a.team?.id)));
+  if (!goalShowing) nextGoal();
+}
+
+function nextGoal() {
+  const item = goalQueue.shift();
+  if (!item || !leagueOn()) {
+    goalShowing = false;
+    goalQueue.length = 0;
+    return;
+  }
+  goalShowing = true;
+  showGoal(item);
+  setTimeout(nextGoal, GOAL_SHOW_MS + 400);
+}
+
+function showGoal({ match, team, rival, goal, home, away }) {
+  if (!team) return;
+  const tile = state.tiles.get(EVENT_TILE);
+  const host = tile?.el.querySelector('.screen') || document.body;
+  const hl = eventTeams(lg.data);
+  const ofEvent = hl.has(team.id) || hl.has(rival?.id);
+  const card = document.createElement('div');
+  card.className = `goal-card${host === document.body ? ' floating' : ''}${ofEvent ? ' of-event' : ''}`;
+  card.setAttribute('role', 'status');
+  card.style.setProperty('--team', team.color || '#1b2230');
+  card.style.setProperty('--team-alt', team.alt || '#ffffff');
+
+  const shout = document.createElement('div');
+  shout.className = 'goal-shout';
+  shout.textContent = 'GOOOOL!';
+  const who = document.createElement('div');
+  who.className = 'goal-team';
+  const logo = document.createElement('img');
+  logo.src = team.logo || '';
+  logo.alt = '';
+  const name = document.createElement('div');
+  name.innerHTML = '<small>Gol do</small>';
+  const strong = document.createElement('strong');
+  strong.textContent = team.name;
+  name.append(strong);
+  who.append(logo, name);
+
+  const score = document.createElement('div');
+  score.className = 'goal-score';
+  const side = (t, n, isScorer) => {
+    const el = document.createElement('span');
+    el.className = `goal-side${isScorer ? ' scorer' : ''}`;
+    const img = document.createElement('img');
+    img.src = t?.logo || '';
+    img.alt = '';
+    const label = document.createElement('span');
+    label.textContent = t?.abbr || t?.name || '';
+    const num = document.createElement('b');
+    num.textContent = String(n);
+    el.append(img, label, num);
+    return el;
+  };
+  const x = document.createElement('i');
+  x.textContent = '×';
+  score.append(side(home, match.hs, home?.id === team.id), x, side(away, match.as, away?.id === team.id));
+
+  const detail = document.createElement('div');
+  detail.className = 'goal-detail';
+  const extra = goal?.og ? ' (gol contra)' : goal?.pen ? ' (de pênalti)' : '';
+  detail.textContent = goal?.who
+    ? `⚽ ${goal.who}${extra}${goal.clock ? ` · ${goal.clock}` : ''}`
+    : `⚽ contra o ${rival?.name || 'adversário'}${match.clock ? ` · ${match.clock}` : ''}`;
+  const vs = document.createElement('div');
+  vs.className = 'goal-vs';
+  vs.textContent = `contra o ${rival?.name || 'adversário'}`;
+
+  card.append(shout, who, vs, score, detail);
+  // Confete nas cores do time
+  const confetti = document.createElement('div');
+  confetti.className = 'goal-confetti';
+  confetti.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 36; i++) {
+    const c = document.createElement('i');
+    c.style.setProperty('--x', `${Math.random() * 100}%`);
+    c.style.setProperty('--d', `${(Math.random() * 0.8).toFixed(2)}s`);
+    c.style.setProperty('--r', `${Math.round(Math.random() * 720 - 360)}deg`);
+    c.style.background = i % 3 === 0 ? 'var(--team-alt)' : i % 3 === 1 ? 'var(--team)' : '#ffd23f';
+    confetti.append(c);
+  }
+  card.prepend(confetti);
+  host.append(card);
+  tile?.el.classList.add('goal-shake');
+  setTimeout(() => tile?.el.classList.remove('goal-shake'), 900);
+  setTimeout(() => card.classList.add('leaving'), GOAL_SHOW_MS);
+  setTimeout(() => card.remove(), GOAL_SHOW_MS + 600);
+
+  playSound('goal');
+  const scorer = goal?.who && !goal.og ? ` ${goal.who}!` : '';
+  setTimeout(() => narrateGoal(`Gooooool do ${team.name}!${scorer} ${home?.name} ${match.hs}, ${away?.name} ${match.as}.`), 900);
+  toast(`⚽ Gol do ${team.name}! ${home?.abbr} ${match.hs} × ${match.as} ${away?.abbr}${goal?.who ? ` (${goal.who})` : ''}`);
+}
 
 /** Quem controla o evento marca/desmarca como jogo do Brasileirão (tabela pra todo mundo). */
 async function toggleEventLeague() {

@@ -12,6 +12,21 @@ export const seasonUrl = (league, year) => `${ESPN}/${league}/scoreboard?dates=$
 export const seasonYear = () =>
   Number(new Intl.DateTimeFormat('en', { timeZone: 'America/Sao_Paulo', year: 'numeric' }).format(new Date()));
 
+const hex = (v) => (typeof v === 'string' && /^[0-9a-f]{6}$/i.test(v) ? `#${v}` : '');
+
+/** Gols do jogo, em ordem. Em gol contra, "team" já é o time que ganhou o gol. */
+function goalsOf(comp) {
+  return (comp.details || [])
+    .filter((d) => d.scoringPlay && d.team?.id)
+    .map((d) => ({
+      team: String(d.team.id),
+      clock: String(d.clock?.displayValue || '').slice(0, 10),
+      who: String(d.athletesInvolved?.[0]?.displayName || d.athletesInvolved?.[0]?.shortName || '').slice(0, 60),
+      og: d.ownGoal === true,
+      pen: d.penaltyKick === true,
+    }));
+}
+
 const num = (v) => {
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
@@ -34,6 +49,8 @@ export function normalizeSeason(raw, league, year) {
           name: String(t.shortDisplayName || t.displayName || t.name || t.abbreviation || '').slice(0, 40),
           abbr: String(t.abbreviation || '').slice(0, 6),
           logo: typeof t.logo === 'string' && t.logo.startsWith('https://') ? t.logo : '',
+          color: hex(t.color),
+          alt: hex(t.alternateColor),
         });
       }
     }
@@ -54,6 +71,9 @@ export function normalizeSeason(raw, league, year) {
           : String(type.shortDetail || comp.status?.displayClock || '').replace(/^HT$/, 'Intervalo').slice(0, 20),
       detail: isVoid ? 'Adiado' : '',
     };
+    // Gols (quem fez, minuto) só dos jogos rolando ou recém-acabados: é o que o anúncio usa
+    const recent = state === 'in' || (state === 'post' && Date.now() - Date.parse(match.date || 0) < 4 * 3600_000);
+    if (recent && !isVoid) match.goals = goalsOf(comp);
     byId.set(match.id, match);
   }
   // A ESPN às vezes repete um jogo remarcado: fica o que tem resultado
