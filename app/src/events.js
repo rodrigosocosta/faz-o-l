@@ -12,6 +12,10 @@ import { requireUser } from './auth.js';
 import { memberRole, requireMember, roomName } from './channels.js';
 import { liveEvents } from './livekit.js';
 import { db, sql } from './db.js';
+import { LEAGUES } from './football.js';
+
+/** Campeonato do evento (mostra a tabela na sala) ou null. */
+const cleanLeague = (value) => (typeof value === 'string' && LEAGUES[value] ? value : null);
 
 const { host, apiKey, apiSecret } = config.livekit;
 const roomService = new RoomServiceClient(host, apiKey, apiSecret);
@@ -161,6 +165,7 @@ export function eventsRouter() {
       title,
       author: info?.author || (twitch?.kind === 'channel' ? twitch.id : kick || ''),
       by: { id: req.user.id, name: req.user.name, avatar: req.user.avatar || '' },
+      league: cleanLeague(req.body?.league),
       playing: true,
       position: Number.isFinite(start) && start >= 0 ? start : 0,
       updatedAt: Date.now(),
@@ -179,6 +184,12 @@ export function eventsRouter() {
     if (!canControl(ev, req.user, channel)) return res.status(403).json({ error: 'Só quem começou o evento ou o dono do canal controla.' });
     const now = Date.now();
     const action = req.body?.action;
+    // Marca/desmarca o evento como jogo de um campeonato (não mexe no vídeo)
+    if (action === 'league') {
+      ev.league = cleanLeague(req.body?.league);
+      await broadcast(channel);
+      return res.json({ event: publicEvent(ev), now });
+    }
     const position = Number(req.body?.position);
     ev.position = Number.isFinite(position) && position >= 0 ? position : currentPosition(ev, now);
     if (action === 'pause') ev.playing = false;

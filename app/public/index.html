@@ -192,6 +192,56 @@
               <ul id="people" class="people-list"></ul>
             </aside>
           </div>
+          <section class="league-panel" id="league-panel" aria-labelledby="league-title" hidden>
+            <header class="league-head">
+              <div class="league-heading">
+                <img id="league-logo" src="https://a.espncdn.com/i/leaguelogos/soccer/500/85.png" alt="" width="28" height="28" />
+                <div>
+                  <h2 id="league-title">Brasileirão</h2>
+                  <p class="small" id="league-sub"></p>
+                </div>
+              </div>
+              <div class="league-actions">
+                <div class="segment" role="group" aria-label="Modo da tabela">
+                  <button type="button" data-league-mode="live" aria-pressed="true">Ao vivo</button>
+                  <button type="button" data-league-mode="sim" aria-pressed="false">Simulador</button>
+                </div>
+                <button type="button" class="button ghost" id="league-reset" hidden>Limpar simulação</button>
+                <button type="button" class="icon-btn ghost" id="league-collapse" title="Recolher tabela" aria-label="Recolher tabela" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="/img/icones.svg#i-chevron"></use></svg></button>
+              </div>
+            </header>
+            <div class="league-body" id="league-body">
+              <div class="league-table-wrap">
+                <table class="league-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" class="c-pos">#</th>
+                      <th scope="col" class="c-team">Time</th>
+                      <th scope="col" title="Pontos">P</th>
+                      <th scope="col" title="Jogos">J</th>
+                      <th scope="col" title="Vitórias">V</th>
+                      <th scope="col" title="Empates" class="c-opt">E</th>
+                      <th scope="col" title="Derrotas" class="c-opt">D</th>
+                      <th scope="col" title="Saldo de gols">SG</th>
+                      <th scope="col" title="Gols pró" class="c-opt">GP</th>
+                      <th scope="col" title="Últimos 5 jogos" class="c-form">Últimos</th>
+                    </tr>
+                  </thead>
+                  <tbody id="league-rows"></tbody>
+                </table>
+                <ul class="league-legend" aria-label="Legenda">
+                  <li><i class="z-lib"></i>Libertadores</li>
+                  <li><i class="z-pre"></i>Pré-Libertadores</li>
+                  <li><i class="z-sul"></i>Sul-Americana</li>
+                  <li><i class="z-reb"></i>Rebaixamento</li>
+                </ul>
+              </div>
+              <div class="league-games">
+                <p class="small" id="league-sim-hint" hidden>Digite placares nos jogos que faltam (e nos que estão rolando) e veja a tabela mudar. Só você vê e fica salvo neste aparelho.</p>
+                <div id="league-games"></div>
+              </div>
+            </div>
+          </section>
           <section class="clip-shelf" id="clip-shelf" aria-label="Clipes recentes" hidden>
             <div class="section-head">
               <h2>Clipes recentes</h2>
@@ -359,6 +409,7 @@
       <label class="field">Título do evento <small>Opcional</small>
         <input id="event-title" maxlength="100" placeholder="Usa o título do vídeo se ficar vazio" autocomplete="off" />
       </label>
+      <label class="checkline"><input type="checkbox" id="event-league" /> Jogo do Brasileirão: mostrar a tabela ao vivo, com simulador</label>
       <div class="form-actions">
         <button type="button" id="event-cancel" class="button ghost">Cancelar</button>
         <button type="submit" id="event-start" class="button primary">

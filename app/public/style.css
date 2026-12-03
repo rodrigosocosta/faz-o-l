@@ -468,3 +468,80 @@ dialog.settings-modal[open] { display: grid; grid-template-rows: auto minmax(0, 
   .settings-actions small { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+/* ---------- evento do Brasileirão: tabela ao vivo e simulador ---------- */
+.league-panel { margin-top: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.league-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 12px 15px; border-bottom: 1px solid var(--line); }
+.league-panel.collapsed .league-head { border-bottom: 0; }
+.league-panel.collapsed .league-body { display: none; }
+.league-panel:not(.collapsed) #league-collapse .icon { transform: rotate(180deg); }
+.league-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.league-heading img { width: 28px; height: 28px; object-fit: contain; flex: none; }
+.league-heading h2 { font-size: 1rem; margin: 0; }
+.league-heading .small { margin: 2px 0 0; font-size: .78rem; }
+.league-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.league-body { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(280px, 1fr); gap: 0; }
+.league-table-wrap { padding: 8px 10px 12px; border-right: 1px solid var(--line); overflow-x: auto; }
+.league-games { padding: 10px 14px 14px; max-height: 720px; overflow-y: auto; display: grid; align-content: start; gap: 4px; }
+.league-games .small { margin: 0 0 6px; }
+.league-games .overline { margin: 10px 0 2px; font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.league-games .overline:first-child { margin-top: 0; }
+
+.league-table { width: 100%; border-collapse: collapse; font-size: .84rem; font-variant-numeric: tabular-nums; }
+.league-table th { padding: 6px 5px; font-size: .72rem; font-weight: 700; color: var(--muted); text-align: center; border-bottom: 1px solid var(--line); }
+.league-table td { padding: 5px; text-align: center; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.league-table th.c-team, .league-table td.c-team { text-align: left; width: 100%; }
+.league-table td.c-pos { position: relative; width: 44px; font-weight: 700; text-align: left; padding-left: 10px; white-space: nowrap; }
+.league-table td.c-pos::before { content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: transparent; }
+.league-table td.c-pts { font-weight: 800; }
+.league-table td.c-form { white-space: nowrap; }
+.league-table tr.lg-hl td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.league-table tr.lg-playing td.c-team .lg-name { font-weight: 700; }
+.lg-up, .lg-down { margin-left: 4px; font-size: .64rem; font-weight: 800; }
+.lg-up { color: #5fbf7a; }
+.lg-down { color: #e2685b; }
+:root { --z-lib: #3b82f6; --z-pre: #60c3e8; --z-sul: #f59e0b; --z-reb: #ef4444; }
+.z-lib td.c-pos::before, .league-legend .z-lib { background: var(--z-lib); }
+.z-pre td.c-pos::before, .league-legend .z-pre { background: var(--z-pre); }
+.z-sul td.c-pos::before, .league-legend .z-sul { background: var(--z-sul); }
+.z-reb td.c-pos::before, .league-legend .z-reb { background: var(--z-reb); }
+.league-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 4px 0; padding: 0; font-size: .74rem; color: var(--muted); }
+.league-legend li { display: flex; align-items: center; gap: 6px; }
+.league-legend i { width: 10px; height: 10px; border-radius: 3px; }
+
+.lg-team { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; }
+.lg-team img { width: 20px; height: 20px; object-fit: contain; flex: none; }
+.lg-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lg-team.right { justify-content: flex-end; text-align: right; }
+.lg-live-dot { display: inline-block; width: 7px; height: 7px; margin-left: 2px; border-radius: 50%; background: #ef4444; animation: lg-pulse 1.4s ease-in-out infinite; flex: none; }
+@keyframes lg-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .lg-live-dot { animation: none; } }
+
+.lg-f { display: inline-grid; place-items: center; width: 17px; height: 17px; margin-left: 2px; border-radius: 4px; font-size: .62rem; font-style: normal; font-weight: 800; color: #fff; }
+.lg-f-V { background: #2f9e57; }
+.lg-f-E { background: #7b8697; }
+.lg-f-D { background: #d0473b; }
+.lg-f-live { outline: 2px dashed currentColor; outline-offset: -2px; opacity: .8; }
+.lg-f-sim { opacity: .55; }
+
+.lg-game { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; font-size: .84rem; }
+.lg-game:hover { background: var(--hover); }
+.lg-game.lg-in { background: color-mix(in srgb, #ef4444 9%, transparent); }
+.lg-game.lg-simmed { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.lg-when { display: inline-flex; align-items: center; gap: 5px; font-size: .72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lg-in .lg-when { color: #ef4444; font-weight: 700; }
+.lg-score { display: inline-flex; align-items: center; gap: 5px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lg-goal { width: 42px; min-height: 32px !important; padding: 4px !important; text-align: center; font-weight: 800; -moz-appearance: textfield; }
+.lg-goal::-webkit-inner-spin-button, .lg-goal::-webkit-outer-spin-button { margin: 0; }
+.lg-more { justify-self: center; margin-top: 8px; }
+
+@media (max-width: 900px) {
+  .league-body { grid-template-columns: 1fr; }
+  .league-table-wrap { border-right: 0; border-bottom: 1px solid var(--line); }
+  .league-games { max-height: none; }
+}
+@media (max-width: 560px) {
+  .league-table .c-opt, .league-table .c-form { display: none; }
+  .lg-game { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+  .lg-when { grid-column: 1 / -1; }
+}

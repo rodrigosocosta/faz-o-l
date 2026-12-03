@@ -612,6 +612,7 @@ async function leave() {
   state.room = null;
   for (const id of [...state.tiles.keys()]) removeTile(id);
   renderRoomActions();
+  renderLeague();
 }
 
 function wireRoom(room) {
@@ -648,6 +649,7 @@ function wireRoom(room) {
       state.room = null;
       cleanupLocal();
       for (const id of [...state.tiles.keys()]) removeTile(id);
+      renderLeague();
       const msg = reason === DisconnectReason.DUPLICATE_IDENTITY
         ? 'Você entrou em outra aba/dispositivo.'
         : 'Você foi desconectado da sala.';
@@ -3451,11 +3453,13 @@ function applyEvent(data) {
     if (before && state.tiles.has(EVENT_TILE)) toast('O evento acabou.');
     removeTile(EVENT_TILE);
     renderRoomActions();
+    syncLeaguePanel();
     return;
   }
   if (!before) toast(`Evento: ${ev.data.title}`);
   const tile = ensureEventTile();
   renderEventTile(tile);
+  syncLeaguePanel();
   ensureEventPlayer().then(() => syncEventPlayer(true)).catch((err) => toast(err.message, true));
 }
 
@@ -3488,6 +3492,7 @@ function ensureEventTile() {
         <button type="button" class="icon-btn ghost ev-play" title="Tocar pra todo mundo" aria-label="Tocar pra todo mundo">${icon('play')}</button>
         <input class="volume ev-seek" type="range" min="0" max="0" step="1" value="0" aria-label="Pular pra todo mundo" />
         <span class="ev-time"></span>
+        <button type="button" class="button ghost ev-league" aria-pressed="false" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 10h16M4 15h10M4 20h7"/></svg><span>Tabela</span></button>
         <button type="button" class="button danger ev-stop" title="Encerrar o evento pra todo mundo">${icon('stop')}<span>Encerrar</span></button>
         <button type="button" class="icon-btn ghost ctl-focus" title="Destacar" aria-label="Destacar">${icon('focus')}</button>
         <button type="button" class="icon-btn ghost ctl-theater" title="Modo Teatro" aria-label="Modo Teatro" aria-pressed="false">${icon('theater')}</button>
@@ -3524,6 +3529,7 @@ function ensureEventTile() {
     controlEvent('seek', Number(seek.value));
   });
   el.querySelector('.ev-stop').addEventListener('click', stopEvent);
+  el.querySelector('.ev-league').addEventListener('click', toggleEventLeague);
   wireViewControls(tile);
   el.querySelector('.ctl-pip').addEventListener('click', () => togglePip(tile));
   el.querySelector('.screen').addEventListener('dblclick', () => {
@@ -3561,6 +3567,11 @@ function renderEventTile(tile) {
   play.setAttribute('aria-label', play.title);
   tile.el.querySelector('.ev-seek').hidden = !control || kick || isEventLive();
   tile.el.querySelector('.ev-stop').hidden = !control;
+  const league = tile.el.querySelector('.ev-league');
+  const marked = ev.data.league === LEAGUE_ID;
+  league.hidden = !control;
+  league.setAttribute('aria-pressed', String(marked));
+  league.title = marked ? 'Tirar a tabela do Brasileirão da sala' : 'Mostrar a tabela do Brasileirão pra todo mundo (jogo do Brasileirão)';
   // Kick: sem comandos de fora; o som e a tela cheia ficam nos controles do player da Kick
   tile.el.classList.toggle('kick', kick);
   tile.el.classList.toggle('paused', !d.playing && !kick);
@@ -3796,6 +3807,7 @@ $('#btn-event').addEventListener('click', () => {
   if (ev.data) return toast(`Já tem um evento rolando (de ${ev.data.by.name}).`, true);
   $('#event-url').value = '';
   $('#event-title').value = '';
+  $('#event-league').checked = false;
   $('#dlg-event').showModal();
   $('#event-url').focus();
 });
@@ -3806,7 +3818,10 @@ $('#form-event').addEventListener('submit', async (e) => {
   btn.disabled = true;
   try {
     const sent = Date.now();
-    const res = await api(ch('/event'), { method: 'POST', body: { url: $('#event-url').value, title: $('#event-title').value } });
+    const res = await api(ch('/event'), {
+      method: 'POST',
+      body: { url: $('#event-url').value, title: $('#event-title').value, league: $('#event-league').checked ? LEAGUE_ID : null },
+    });
     ev.offset = res.now - Math.round((sent + Date.now()) / 2);
     $('#dlg-event').close();
     applyEvent(res.event);
@@ -3816,6 +3831,399 @@ $('#form-event').addEventListener('submit', async (e) => {
     btn.disabled = false;
   }
 });
+
+// Título com "Brasileirão": já marca a opção da tabela
+$('#event-title').addEventListener('input', (e) => {
+  if (/brasileir/i.test(e.target.value)) $('#event-league').checked = true;
+});
+
+// ---------------- evento do Brasileirão: tabela ao vivo e simulador ----------------
+// Evento marcado como jogo do Brasileirão mostra, abaixo das lives, a tabela calculada
+// com os resultados + os placares dos jogos rolando agora (tabela "ao vivo") e um
+// simulador: cada um digita placares dos jogos que faltam e vê a tabela mudar (só pra
+// si, salvo neste aparelho). Os dados vêm do servidor (/api/football), que consulta a
+// ESPN e guarda em cache.
+
+const LEAGUE_ID = 'bra.1';
+const LEAGUE_ZONES = [
+  [1, 4, 'lib', 'Libertadores'],
+  [5, 6, 'pre', 'Pré-Libertadores'],
+  [7, 12, 'sul', 'Sul-Americana'],
+  [17, 20, 'reb', 'Rebaixamento'],
+];
+const LEAGUE_PAGE = 20; // jogos por vez na lista do simulador
+const lg = {
+  data: null,
+  timer: null,
+  loading: null,
+  mode: store.get('league-mode', 'live') === 'sim' ? 'sim' : 'live',
+  collapsed: store.get('league-collapsed', '0') === '1',
+  simShown: LEAGUE_PAGE,
+  error: '',
+};
+
+const leagueOn = () => !!(state.room && ev.data?.league === LEAGUE_ID);
+const simKey = () => `league-sim:${LEAGUE_ID}:${lg.data?.season || ''}`;
+
+function loadSim() {
+  try {
+    const sim = JSON.parse(store.get(simKey(), '{}'));
+    return sim && typeof sim === 'object' ? sim : {};
+  } catch {
+    return {};
+  }
+}
+const saveSim = (sim) => store.set(simKey(), JSON.stringify(sim));
+
+/** Jogos do turno e returno que a ESPN ainda não listou (sem data): todo par casa x fora que falta. */
+function missingFixtures(data) {
+  if (data.teams.length !== 20) return [];
+  const played = new Set(data.matches.map((m) => `${m.home}-${m.away}`));
+  const out = [];
+  for (const h of data.teams) {
+    for (const a of data.teams) {
+      if (h.id !== a.id && !played.has(`${h.id}-${a.id}`)) {
+        out.push({ id: `${h.id}-${a.id}`, home: h.id, away: a.id, hs: null, as: null, state: 'pre', date: null, virtual: true });
+      }
+    }
+  }
+  return out;
+}
+
+/** Placar que conta na tabela: simulado > final > ao vivo. */
+function scoreFor(m, { live, sim }) {
+  const s = sim?.[m.id];
+  if (s && m.state !== 'post') return { hs: s[0], as: s[1], kind: 'sim' };
+  if (m.state === 'post' && m.hs != null) return { hs: m.hs, as: m.as, kind: 'final' };
+  if (m.state === 'in' && live && m.hs != null) return { hs: m.hs, as: m.as, kind: 'live' };
+  return null;
+}
+
+function computeTable(data, opts) {
+  const rows = new Map(data.teams.map((t) => [t.id, { team: t, p: 0, j: 0, v: 0, e: 0, d: 0, gp: 0, gc: 0, form: [] }]));
+  const all = [...data.matches, ...(opts.sim ? missingFixtures(data) : [])];
+  for (const m of all) {
+    const s = scoreFor(m, opts);
+    const h = rows.get(m.home);
+    const a = rows.get(m.away);
+    if (!s || !h || !a) continue;
+    const res = s.hs > s.as ? ['V', 'D'] : s.hs < s.as ? ['D', 'V'] : ['E', 'E'];
+    for (const [row, gf, ga, r] of [[h, s.hs, s.as, res[0]], [a, s.as, s.hs, res[1]]]) {
+      row.j++;
+      row.gp += gf;
+      row.gc += ga;
+      row[r.toLowerCase()]++;
+      row.p += r === 'V' ? 3 : r === 'E' ? 1 : 0;
+      row.form.push({ r, kind: s.kind });
+    }
+  }
+  // Critérios: pontos, vitórias, saldo, gols pró
+  return [...rows.values()].sort((x, y) =>
+    y.p - x.p || y.v - x.v || (y.gp - y.gc) - (x.gp - x.gc) || y.gp - x.gp || x.team.name.localeCompare(y.team.name));
+}
+
+const fold = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+/** Times citados no título do evento (ficam destacados). */
+function eventTeams(data) {
+  const title = fold(ev.data?.title);
+  return new Set(data.teams.filter((t) => t.name && title.includes(fold(t.name))).map((t) => t.id));
+}
+
+function zoneOf(pos) {
+  return LEAGUE_ZONES.find(([from, to]) => pos >= from && pos <= to) || null;
+}
+
+function teamCell(team, align = 'left') {
+  const wrap = document.createElement('span');
+  wrap.className = `lg-team ${align}`;
+  const img = document.createElement('img');
+  img.src = team?.logo || '';
+  img.alt = '';
+  img.loading = 'lazy';
+  img.width = 20;
+  img.height = 20;
+  const name = document.createElement('span');
+  name.className = 'lg-name';
+  name.textContent = team?.name || '?';
+  name.title = team?.name || '';
+  if (align === 'right') wrap.append(name, img);
+  else wrap.append(img, name);
+  return wrap;
+}
+
+function renderLeagueTable() {
+  const data = lg.data;
+  const sim = lg.mode === 'sim' ? loadSim() : null;
+  const table = computeTable(data, { live: true, sim });
+  const base = computeTable(data, { live: false, sim: null });
+  const basePos = new Map(base.map((r, i) => [r.team.id, i + 1]));
+  const highlight = eventTeams(data);
+  const playing = new Set(data.matches.filter((m) => m.state === 'in').flatMap((m) => [m.home, m.away]));
+  const rows = table.map((r, i) => {
+    const pos = i + 1;
+    const tr = document.createElement('tr');
+    const zone = zoneOf(pos);
+    if (zone) tr.classList.add(`z-${zone[2]}`);
+    if (highlight.has(r.team.id)) tr.classList.add('lg-hl');
+    if (playing.has(r.team.id)) tr.classList.add('lg-playing');
+    const posCell = document.createElement('td');
+    posCell.className = 'c-pos';
+    posCell.textContent = String(pos);
+    if (zone) posCell.title = zone[3];
+    const delta = (basePos.get(r.team.id) || pos) - pos;
+    if (delta) {
+      const arrow = document.createElement('small');
+      arrow.className = delta > 0 ? 'lg-up' : 'lg-down';
+      arrow.textContent = `${delta > 0 ? '▲' : '▼'}${Math.abs(delta)}`;
+      arrow.title = delta > 0 ? `Subiu ${delta} com os jogos de agora` : `Caiu ${-delta} com os jogos de agora`;
+      posCell.append(arrow);
+    }
+    const team = document.createElement('td');
+    team.className = 'c-team';
+    team.append(teamCell(r.team));
+    if (playing.has(r.team.id)) {
+      const dot = document.createElement('i');
+      dot.className = 'lg-live-dot';
+      dot.title = 'Jogando agora';
+      team.firstChild.append(dot);
+    }
+    const cells = [
+      [r.p, 'c-pts'], [r.j], [r.v], [r.e, 'c-opt'], [r.d, 'c-opt'],
+      [`${r.gp - r.gc > 0 ? '+' : ''}${r.gp - r.gc}`], [r.gp, 'c-opt'],
+    ].map(([v, cls]) => {
+      const td = document.createElement('td');
+      if (cls) td.className = cls;
+      td.textContent = String(v);
+      return td;
+    });
+    const form = document.createElement('td');
+    form.className = 'c-form';
+    for (const f of r.form.slice(-5)) {
+      const b = document.createElement('i');
+      b.className = `lg-f lg-f-${f.r}${f.kind !== 'final' ? ` lg-f-${f.kind}` : ''}`;
+      b.textContent = f.r;
+      b.title = { V: 'Vitória', E: 'Empate', D: 'Derrota' }[f.r] + (f.kind === 'live' ? ' (rolando agora)' : f.kind === 'sim' ? ' (simulado)' : '');
+      form.append(b);
+    }
+    tr.append(posCell, team, ...cells, form);
+    return tr;
+  });
+  $('#league-rows').replaceChildren(...rows);
+}
+
+const dateFmt = new Intl.DateTimeFormat('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
+
+function gameRow(m, { editable = false, sim = null } = {}) {
+  const teams = new Map(lg.data.teams.map((t) => [t.id, t]));
+  const row = document.createElement('div');
+  row.className = `lg-game lg-${m.state}`;
+  const when = document.createElement('span');
+  when.className = 'lg-when';
+  if (m.state === 'in') {
+    when.innerHTML = '<i class="lg-live-dot"></i>';
+    when.append(m.clock || 'Ao vivo');
+  } else if (m.state === 'post') when.textContent = 'Encerrado';
+  else when.textContent = m.detail || (m.date ? dateFmt.format(new Date(m.date)) : 'Sem data');
+  const score = document.createElement('span');
+  score.className = 'lg-score';
+  if (editable) {
+    const saved = sim?.[m.id];
+    const input = (side) => {
+      const el = document.createElement('input');
+      el.type = 'number';
+      el.min = '0';
+      el.max = '20';
+      el.inputMode = 'numeric';
+      el.className = 'lg-goal';
+      const current = side === 0 ? m.hs : m.as;
+      el.value = saved ? String(saved[side]) : '';
+      el.placeholder = current != null ? String(current) : '–';
+      el.setAttribute('aria-label', `Gols de ${teams.get(side === 0 ? m.home : m.away)?.name || 'time'}`);
+      return el;
+    };
+    const h = input(0);
+    const a = input(1);
+    const commit = () => {
+      const s = loadSim();
+      const hv = h.value === '' ? null : Math.max(0, Math.min(20, Math.trunc(Number(h.value))));
+      const av = a.value === '' ? null : Math.max(0, Math.min(20, Math.trunc(Number(a.value))));
+      // Um lado só preenchido: o outro vale o placar atual (ou 0)
+      if (hv == null && av == null) delete s[m.id];
+      else s[m.id] = [hv ?? m.hs ?? 0, av ?? m.as ?? 0];
+      saveSim(s);
+      row.classList.toggle('lg-simmed', !!s[m.id]);
+      renderLeagueTable();
+      $('#league-reset').hidden = lg.mode !== 'sim' || !Object.keys(s).length;
+    };
+    h.addEventListener('change', commit);
+    a.addEventListener('change', commit);
+    const x = document.createElement('span');
+    x.textContent = '×';
+    score.append(h, x, a);
+    row.classList.toggle('lg-simmed', !!saved);
+  } else {
+    score.textContent = m.hs != null ? `${m.hs} × ${m.as}` : '×';
+  }
+  row.append(when, teamCell(teams.get(m.home), 'right'), score, teamCell(teams.get(m.away)));
+  return row;
+}
+
+function gameGroup(title, games, opts) {
+  const frag = document.createDocumentFragment();
+  if (!games.length) return frag;
+  const h = document.createElement('h3');
+  h.className = 'overline';
+  h.textContent = title;
+  frag.append(h, ...games.map((m) => gameRow(m, opts)));
+  return frag;
+}
+
+function renderLeagueGames() {
+  const data = lg.data;
+  const box = $('#league-games');
+  const live = data.matches.filter((m) => m.state === 'in');
+  const next = data.matches.filter((m) => m.state === 'pre');
+  const missing = missingFixtures(data);
+  if (lg.mode === 'sim') {
+    const sim = loadSim();
+    const open = [...live, ...next, ...missing];
+    const shown = open.slice(0, lg.simShown);
+    box.replaceChildren(
+      gameGroup('Rolando agora', shown.filter((m) => m.state === 'in'), { editable: true, sim }),
+      gameGroup('Próximos jogos', shown.filter((m) => m.state === 'pre' && !m.virtual), { editable: true, sim }),
+      gameGroup('Jogos que faltam (sem data ainda)', shown.filter((m) => m.virtual), { editable: true, sim }),
+    );
+    if (!open.length) {
+      const p = document.createElement('p');
+      p.className = 'small';
+      p.textContent = 'Todos os jogos da temporada já acabaram.';
+      box.append(p);
+    } else if (open.length > shown.length) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'button ghost lg-more';
+      more.textContent = `Mostrar mais ${Math.min(LEAGUE_PAGE, open.length - shown.length)} jogos`;
+      more.addEventListener('click', () => {
+        lg.simShown += LEAGUE_PAGE;
+        renderLeagueGames();
+      });
+      box.append(more);
+    }
+    $('#league-reset').hidden = !Object.keys(sim).length;
+    return;
+  }
+  const recent = data.matches.filter((m) => m.state === 'post').slice(-10).reverse();
+  box.replaceChildren(
+    gameGroup('Ao vivo agora', live),
+    gameGroup('Próximos jogos', next.slice(0, 10)),
+    next.length ? document.createDocumentFragment() : gameGroup('Jogos que faltam (sem data ainda)', missing.slice(0, 10)),
+    gameGroup('Resultados recentes', recent),
+  );
+}
+
+function renderLeague() {
+  const panel = $('#league-panel');
+  panel.hidden = !leagueOn();
+  if (panel.hidden) return stopLeaguePolling();
+  panel.classList.toggle('collapsed', lg.collapsed);
+  $('#league-collapse').setAttribute('aria-expanded', String(!lg.collapsed));
+  $('#league-collapse').title = lg.collapsed ? 'Mostrar tabela' : 'Recolher tabela';
+  $('#league-collapse').setAttribute('aria-label', $('#league-collapse').title);
+  for (const b of document.querySelectorAll('[data-league-mode]')) b.setAttribute('aria-pressed', String(b.dataset.leagueMode === lg.mode));
+  $('#league-sim-hint').hidden = lg.mode !== 'sim';
+  if (lg.mode !== 'sim') $('#league-reset').hidden = true;
+  const data = lg.data;
+  if (!data) {
+    $('#league-sub').textContent = lg.error || 'Carregando a tabela…';
+    $('#league-rows').replaceChildren();
+    $('#league-games').replaceChildren();
+    return;
+  }
+  const live = data.matches.filter((m) => m.state === 'in').length;
+  const time = new Date(data.updatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  $('#league-title').textContent = `${data.name || 'Brasileirão'} ${data.season}`;
+  $('#league-sub').textContent = [
+    live ? `${live} ${live === 1 ? 'jogo' : 'jogos'} ao vivo` : 'Nenhum jogo rolando agora',
+    lg.mode === 'sim' ? 'simulação (só você vê)' : live ? 'tabela com os placares de agora' : '',
+    lg.error ? lg.error : `atualizado às ${time}`,
+  ].filter(Boolean).join(' · ');
+  renderLeagueTable();
+  renderLeagueGames();
+}
+
+async function refreshLeague() {
+  if (!leagueOn()) return stopLeaguePolling();
+  if (lg.loading) return lg.loading;
+  lg.loading = (async () => {
+    try {
+      lg.data = await api(`/api/football/${LEAGUE_ID}`);
+      lg.error = '';
+    } catch (err) {
+      lg.error = err.message || 'Não deu pra atualizar a tabela.';
+    } finally {
+      lg.loading = null;
+    }
+    // Simulador aberto: não redesenha a lista (perderia o que está sendo digitado), só a tabela
+    const typing = lg.mode === 'sim' && document.activeElement?.classList.contains('lg-goal');
+    if (typing) renderLeagueTable();
+    else renderLeague();
+    scheduleLeague();
+  })();
+  return lg.loading;
+}
+
+function scheduleLeague() {
+  clearTimeout(lg.timer);
+  if (!leagueOn()) return;
+  const live = lg.data?.matches.some((m) => m.state === 'in');
+  lg.timer = setTimeout(refreshLeague, live ? 30_000 : 5 * 60_000);
+}
+
+function stopLeaguePolling() {
+  clearTimeout(lg.timer);
+  lg.timer = null;
+}
+
+/** Chamado quando o evento muda: mostra/esconde o painel e começa a atualizar. */
+function syncLeaguePanel() {
+  renderLeague();
+  if (leagueOn() && !lg.timer && !lg.loading) refreshLeague();
+}
+
+for (const b of document.querySelectorAll('[data-league-mode]')) {
+  b.addEventListener('click', () => {
+    lg.mode = b.dataset.leagueMode;
+    lg.simShown = LEAGUE_PAGE;
+    store.set('league-mode', lg.mode);
+    renderLeague();
+  });
+}
+$('#league-reset').addEventListener('click', () => {
+  saveSim({});
+  renderLeague();
+  toast('Simulação limpa.');
+});
+$('#league-collapse').addEventListener('click', () => {
+  lg.collapsed = !lg.collapsed;
+  store.set('league-collapsed', lg.collapsed ? '1' : '0');
+  renderLeague();
+});
+// Aba voltou a ficar visível: atualiza na hora
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && leagueOn()) refreshLeague();
+});
+
+/** Quem controla o evento marca/desmarca como jogo do Brasileirão (tabela pra todo mundo). */
+async function toggleEventLeague() {
+  if (!ev.data) return;
+  try {
+    const res = await api(ch('/event'), { method: 'PATCH', body: { action: 'league', league: ev.data.league === LEAGUE_ID ? null : LEAGUE_ID } });
+    applyEvent(res.event);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
 
 // ---------------- evento: confirmação de que todo mundo está no mesmo ponto ----------------
 // A cada 2 s cada player conta pra sala (mensagem de dados do LiveKit) quão longe está do
